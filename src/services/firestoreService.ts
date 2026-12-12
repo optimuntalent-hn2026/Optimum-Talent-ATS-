@@ -298,7 +298,11 @@ export async function ensureUserAndAccountFromGoogleAuth(params: {
   firebaseUser: User;
   preferredRole: ProfileRole;
   existingAccounts: ProvisionedAccount[];
-}): Promise<{ userProfile: FirestoreUserProfile; account: ProvisionedAccount }> {
+}): Promise<{
+  userProfile: FirestoreUserProfile;
+  account: ProvisionedAccount;
+  isNewlyCreated: boolean;
+}> {
   const { firebaseUser, preferredRole, existingAccounts } = params;
   const email = (firebaseUser.email || '').trim().toLowerCase();
   const isMasterEmail = email === MASTER_ADMIN_EMAIL.toLowerCase();
@@ -505,6 +509,7 @@ export async function ensureUserAndAccountFromGoogleAuth(params: {
   return {
     userProfile: nextUserProfile,
     account: resolvedAccount,
+    isNewlyCreated: !existingUserProfile && !matchedFsAccount && !matchedLocalAccount,
   };
 }
 

@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   KeyRound,
   Lock,
+  Mail,
   Send,
+  ShieldCheck,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -16,7 +18,14 @@ import { signInWithPopup, signOut, User } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 
 type GeneralRole = 'company' | 'candidate';
-type GateMode = 'login' | 'action';
+type GateMode = 'login' | 'action' | 'recovery';
+
+export interface PasswordRecoveryPreview {
+  toEmail: string;
+  subject: string;
+  body: string;
+  sentAt: string;
+}
 
 interface AuthPortalGateProps {
   initialRole: GeneralRole;
@@ -34,6 +43,21 @@ interface AuthPortalGateProps {
   onSubmitCompanyRequest: (
     lead: Omit<DemoRequestLead, 'id' | 'status' | 'submittedAt'>
   ) => Promise<DemoRequestLead>;
+  onRequestPasswordRecovery: (payload: {
+    email: string;
+    role: GeneralRole;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    deliveredExternally?: boolean;
+    sandboxPreview?: PasswordRecoveryPreview;
+  }>;
+  onVerifyPasswordRecovery: (payload: {
+    email: string;
+    role: GeneralRole;
+    code: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onBackToLanding: () => void;
 }
 
@@ -75,6 +99,8 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
   onGoogleAuthenticated,
   onRegisterCandidate,
   onSubmitCompanyRequest,
+  onRequestPasswordRecovery,
+  onVerifyPasswordRecovery,
   onBackToLanding,
 }) => {
   const [selectedRole, setSelectedRole] = useState<GeneralRole>(initialRole);
@@ -85,6 +111,16 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
   const [accessCode, setAccessCode] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [googleLoading, setGoogleLoading] = useState<boolean>(false);
+
+  // Password recovery state
+  const [recoveryStep, setRecoveryStep] = useState<1 | 2>(1);
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryNewPass, setRecoveryNewPass] = useState('');
+  const [recoveryConfirmPass, setRecoveryConfirmPass] = useState('');
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoverySuccess, setRecoverySuccess] = useState<string | null>(null);
+  const [recoveryPreview, setRecoveryPreview] = useState<PasswordRecoveryPreview | null>(null);
 
   // Candidate self-registration state
   const [candName, setCandName] = useState('');
@@ -113,6 +149,16 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
   const resetMessages = () => {
     setError(null);
     setCompanyReqSuccess(false);
+    setRecoverySuccess(null);
+  };
+
+  const resetRecoveryFlow = () => {
+    setRecoveryStep(1);
+    setRecoveryCode('');
+    setRecoveryNewPass('');
+    setRecoveryConfirmPass('');
+    setRecoverySuccess(null);
+    setRecoveryPreview(null);
   };
 
   const handleSelectRole = (role: GeneralRole) => {
@@ -120,6 +166,7 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
     setMode('login');
     setEmail('');
     setAccessCode('');
+    resetRecoveryFlow();
     resetMessages();
   };
 
@@ -244,6 +291,64 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
     }
   };
 
+  const handleRequestRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setRecoverySuccess(null);
+    setRecoveryLoading(true);
+    try {
+      const res = await onRequestPasswordRecovery({
+        email: recoveryEmail.trim(),
+        role: selectedRole,
+      });
+      if (!res.ok) {
+        setError(res.error || 'No se pudo enviar el código de recuperación.');
+        return;
+      }
+      setRecoveryPreview(res.sandboxPreview || null);
+      setRecoveryStep(2);
+    } finally {
+      setRecoveryLoading(false);
+    }
+  };
+
+  const handleVerifyRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (recoveryNewPass.trim().length < 6) {
+      setError('La nueva contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+    if (recoveryNewPass.trim() !== recoveryConfirmPass.trim()) {
+      setError('Las contraseñas ingresadas no coinciden.');
+      return;
+    }
+    setRecoveryLoading(true);
+    try {
+      const res = await onVerifyPasswordRecovery({
+        email: recoveryEmail.trim(),
+        role: selectedRole,
+        code: recoveryCode.trim(),
+        newPassword: recoveryNewPass.trim(),
+      });
+      if (!res.ok) {
+        setError(res.error || 'No se pudo verificar el código de recuperación.');
+        return;
+      }
+      setRecoverySuccess(
+        `Tu contraseña ha sido actualizada correctamente. Se envió correo de confirmación a ${recoveryEmail.trim()}.`
+      );
+      setEmail(recoveryEmail.trim());
+      setAccessCode('');
+      setRecoveryPreview(null);
+      setRecoveryCode('');
+      setRecoveryNewPass('');
+      setRecoveryConfirmPass('');
+    } finally {
+      setRecoveryLoading(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F4F6F9] flex flex-col justify-between p-4 sm:p-8">
       <div className="max-w-[960px] w-full mx-auto">
@@ -323,11 +428,17 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
             <h2 className="font-display text-2xl font-bold text-[#0C336B] mt-1">
               {mode === 'login'
                 ? 'Iniciar Sesión en Portal General'
-                : selectedRole === 'candidate'
-                  ? 'Crear Mi Usuario de Candidato'
-                  : 'Solicitar Alta Empresarial'}
+                : mode === 'recovery'
+                  ? 'Recuperar Contraseña de Acceso'
+                  : selectedRole === 'candidate'
+                    ? 'Crear Mi Usuario de Candidato'
+                    : 'Solicitar Alta Empresarial'}
             </h2>
-            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">{roleInfo.notice}</p>
+            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              {mode === 'recovery'
+                ? 'Ingresa el correo electrónico asociado a tu perfil para recibir un código temporal de verificación de 6 dígitos.'
+                : roleInfo.notice}
+            </p>
           </div>
 
           {/* Mode switcher */}
@@ -441,9 +552,23 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Código / Clave de Acceso
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Código / Clave de Acceso
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetRecoveryFlow();
+                        setRecoveryEmail(email.trim());
+                        resetMessages();
+                        setMode('recovery');
+                      }}
+                      className="text-xs font-semibold text-[#0F7E8E] hover:text-[#0C336B] hover:underline"
+                    >
+                      ¿Olvidaste tu contraseña?
+                    </button>
+                  </div>
                   <input
                     type="password"
                     value={accessCode}
@@ -483,6 +608,159 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
                 </div>
               )}
             </>
+          ) : mode === 'recovery' ? (
+            <div className="space-y-4 text-xs">
+              {recoverySuccess ? (
+                <div className="p-4 rounded-xl bg-[#F0FDF4] border border-emerald-200 text-[#15803D] space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">Contraseña Restablecida con Éxito</div>
+                      <div className="mt-1 leading-relaxed">{recoverySuccess}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetRecoveryFlow();
+                      resetMessages();
+                      setMode('login');
+                    }}
+                    className="w-full py-2.5 px-4 rounded-lg bg-[#0C336B] text-white text-xs font-semibold hover:bg-[#0F7E8E] transition-colors"
+                  >
+                    Volver a Iniciar Sesión
+                  </button>
+                </div>
+              ) : recoveryStep === 1 ? (
+                <form onSubmit={handleRequestRecoverySubmit} className="space-y-4">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1.5">
+                      Correo Electrónico Asociado ({selectedRole === 'company' ? 'Empresas' : 'Candidatos'})
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={recoveryEmail}
+                      onChange={(e) => setRecoveryEmail(e.target.value)}
+                      placeholder="tu.correo@dominio.com"
+                      className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F7E8E]"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="submit"
+                      disabled={recoveryLoading}
+                      className="flex-1 py-2.5 px-4 rounded-lg bg-[#0C336B] text-white text-sm font-semibold hover:bg-[#0F7E8E] transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      <Mail className="w-4 h-4 text-[#EAB021]" />
+                      {recoveryLoading ? 'Enviando código...' : 'Enviar Código de Recuperación'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetRecoveryFlow();
+                        resetMessages();
+                        setMode('login');
+                      }}
+                      className="py-2.5 px-4 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleVerifyRecoverySubmit} className="space-y-4">
+                  <div className="p-3.5 rounded-xl bg-[#F0FDF4] border border-emerald-200 text-[#15803D] flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">Código enviado a {recoveryEmail}</div>
+                      <div className="mt-0.5">
+                        Revisa tu bandeja de entrada e ingresa el código de 6 dígitos junto con tu nueva contraseña (expira en 15 min).
+                      </div>
+                    </div>
+                  </div>
+
+                  {recoveryPreview && (
+                    <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1.5">
+                      <div className="text-[11px] font-bold text-[#0C336B] flex items-center justify-between">
+                        <span>Vista Previa del Correo Enviado</span>
+                        <span className="font-mono text-slate-400">{recoveryPreview.sentAt}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-600 whitespace-pre-line font-mono bg-white p-2.5 rounded border border-slate-200">
+                        {recoveryPreview.body}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Código de Verificación (6 dígitos)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={recoveryCode}
+                        onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="000000"
+                        className="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F7E8E]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Nueva Contraseña (mín. 6 caracteres)
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={recoveryNewPass}
+                        onChange={(e) => setRecoveryNewPass(e.target.value)}
+                        placeholder="Nueva contraseña"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F7E8E]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Confirmar Contraseña
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={recoveryConfirmPass}
+                        onChange={(e) => setRecoveryConfirmPass(e.target.value)}
+                        placeholder="Repite la contraseña"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F7E8E]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="submit"
+                      disabled={recoveryLoading}
+                      className="flex-1 py-2.5 px-4 rounded-lg bg-[#0F7E8E] text-white text-sm font-semibold hover:bg-[#0C336B] transition-colors disabled:opacity-60"
+                    >
+                      {recoveryLoading ? 'Verificando...' : 'Verificar y Guardar Nueva Contraseña'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecoveryStep(1);
+                        setError(null);
+                      }}
+                      className="py-2.5 px-4 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50"
+                    >
+                      Reenviar Código
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           ) : selectedRole === 'candidate' ? (
             <form onSubmit={handleCandidateRegister} className="space-y-3.5 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -569,6 +847,13 @@ export const AuthPortalGate: React.FC<AuthPortalGateProps> = ({
                     <option>Nicaragua</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 text-[11px] text-slate-600 flex items-center gap-2">
+                <Mail className="w-3.5 h-3.5 text-[#0F7E8E] shrink-0" />
+                <span>
+                  Enviaremos automáticamente un correo de confirmación de alta al correo electrónico que registres.
+                </span>
               </div>
 
               <button

@@ -311,17 +311,25 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
               {notifications.map((notif) => {
                 const isExpanded = expandedNotifId === notif.id;
                 const badgeStyle =
-                  notif.type === 'avance-proceso'
+                  notif.type === 'avance-proceso' || notif.type === 'alta-candidato'
                     ? 'bg-[#F0FDF4] text-[#15803D] border-emerald-200'
-                    : notif.type === 'nueva-vacante'
+                    : notif.type === 'nueva-vacante' || notif.type === 'actualizacion-perfil'
                       ? 'bg-teal-50 text-[#0F7E8E] border-teal-200'
-                      : 'bg-rose-50 text-rose-700 border-rose-200';
+                      : notif.type === 'recuperacion-contrasena'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-rose-50 text-rose-700 border-rose-200';
                 const badgeLabel =
                   notif.type === 'avance-proceso'
                     ? 'Avance en Selección'
                     : notif.type === 'nueva-vacante'
                       ? 'Nueva Plaza Publicada'
-                      : 'Cierre de Proceso';
+                      : notif.type === 'alta-candidato'
+                        ? 'Alta de Candidato'
+                        : notif.type === 'actualizacion-perfil'
+                          ? 'Perfil Actualizado'
+                          : notif.type === 'recuperacion-contrasena'
+                            ? 'Seguridad / Contraseña'
+                            : 'Cierre de Proceso';
 
                 return (
                   <div
@@ -416,7 +424,11 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
                     </div>
 
                     {isExpanded && (
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2">
+                      <div
+                        className={`grid grid-cols-1 gap-3 pt-2 ${
+                          notif.channels.whatsapp.sent ? 'lg:grid-cols-2' : ''
+                        }`}
+                      >
                         {notif.channels.email.sent && (
                           <div className="p-3.5 rounded-lg bg-white border border-slate-200 space-y-1.5">
                             <div className="font-bold text-[#0C336B] flex items-center gap-1.5">

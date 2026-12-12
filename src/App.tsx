@@ -14,7 +14,7 @@ import {
   saveJobPostingToFirestore,
   saveNotificationToFirestore,
 } from './services/firestoreService';
-import { AuthPortalGate } from './components/AuthPortalGate';
+import { AuthPortalGate, PasswordRecoveryPreview } from './components/AuthPortalGate';
 import { CandidateCvEditor } from './components/CandidateCvEditor';
 import { CompanyProfileEditor } from './components/CompanyProfileEditor';
 import { MasterAuthGate } from './components/MasterAuthGate';
@@ -329,6 +329,149 @@ export default function App() {
     syncedUidRef.current = `${user.uid}:${role}`;
   };
 
+  const dispatchCandidateWelcomeEmail = async (
+    account: ProvisionedAccount,
+    origin: string,
+    actorUidOverride?: string
+  ) => {
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    let subject = 'Confirmación de Alta de Usuario de Candidato — Optimum Talent ATS+';
+    let body =
+      `Estimado/a ${account.fullName},\n\n` +
+      `¡Bienvenido/a a Optimum Talent ATS+! Confirmamos que tu cuenta de candidato ha sido dada de alta exitosamente.\n\n` +
+      `Correo electrónico asociado: ${account.email}\n` +
+      `Especialidad: ${account.organization}\n` +
+      `Ubicación: ${account.city}, ${account.country}\n` +
+      `Origen: ${origin}`;
+    let toEmail = account.email;
+
+    try {
+      const response = await fetch('/api/candidates/welcome-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateName: account.fullName,
+          candidateEmail: account.email,
+          city: account.city,
+          country: account.country,
+          specialty: account.organization,
+          origin,
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data?.emailRecord) {
+        toEmail = String(data.emailRecord.toEmail || account.email);
+        subject = String(data.emailRecord.subject || subject);
+        body = String(data.emailRecord.body || body);
+      }
+    } catch {
+      // Fallback to local structured notification record
+    }
+
+    const welcomeNotif: CandidateNotification = {
+      id: `NOTIF-ALTA-${account.id}-${Date.now()}`,
+      candidateAccountId: account.id,
+      type: 'alta-candidato',
+      title: 'Confirmación de Alta de Usuario de Candidato',
+      message: `Se envió correo electrónico de bienvenida y confirmación de alta a ${toEmail}.`,
+      createdAt: sentAt,
+      read: false,
+      channels: {
+        platform: true,
+        email: {
+          sent: true,
+          toEmail,
+          subject,
+          body,
+          sentAt,
+        },
+        whatsapp: {
+          sent: false,
+          toPhone: '',
+          message: '',
+          sentAt: '',
+        },
+      },
+    };
+
+    setCandidateNotifications((prev) => [welcomeNotif, ...prev]);
+    const effectiveUid = actorUidOverride || firebaseUser?.uid;
+    if ((canSyncFirestore || Boolean(actorUidOverride)) && effectiveUid) {
+      void saveNotificationToFirestore(welcomeNotif, effectiveUid);
+    }
+  };
+
+  const dispatchCandidateProfileUpdatedEmail = async (params: {
+    account: ProvisionedAccount;
+    changedSections: string[];
+    previousEmail?: string;
+    availability?: string;
+    city?: string;
+  }) => {
+    const { account, changedSections, previousEmail, availability, city } = params;
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    let subject = 'Confirmación de actualización en tu perfil de candidato — Optimum Talent ATS+';
+    let body =
+      `Estimado/a ${account.fullName},\n\n` +
+      `Te confirmamos que se registraron cambios en tu perfil de candidato (${changedSections.join(', ')}) el ${sentAt}.\n\n` +
+      `Correo asociado: ${account.email}`;
+    let toEmail = account.email;
+
+    try {
+      const response = await fetch('/api/candidates/profile-updated-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateName: account.fullName,
+          candidateEmail: account.email,
+          previousEmail,
+          changedSections,
+          availability,
+          city,
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data?.emailRecord) {
+        toEmail = String(data.emailRecord.toEmail || account.email);
+        subject = String(data.emailRecord.subject || subject);
+        body = String(data.emailRecord.body || body);
+      }
+    } catch {
+      // Fallback to local structured notification record
+    }
+
+    const updateNotif: CandidateNotification = {
+      id: `NOTIF-PERF-${account.id}-${Date.now()}`,
+      candidateAccountId: account.id,
+      type: 'actualizacion-perfil',
+      title: 'Confirmación de Cambios en Tu Perfil',
+      message: `Se actualizó: ${changedSections.join(', ')}. Correo de confirmación enviado a ${toEmail}.`,
+      createdAt: sentAt,
+      read: false,
+      channels: {
+        platform: true,
+        email: {
+          sent: true,
+          toEmail,
+          subject,
+          body,
+          sentAt,
+        },
+        whatsapp: {
+          sent: false,
+          toPhone: '',
+          message: '',
+          sentAt: '',
+        },
+      },
+    };
+
+    setCandidateNotifications((prev) => [updateNotif, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveNotificationToFirestore(updateNotif, firebaseUser.uid);
+    }
+  };
+
   const handleAuthenticated = (account: ProvisionedAccount) => {
     setCurrentAccount(account);
     setActiveSection(account.role === 'master' ? 'accesos' : 'ux-dashboards');
@@ -339,7 +482,7 @@ export default function App() {
     user: User,
     preferredRole: ProvisionedAccount['role']
   ) => {
-    const { account } = await ensureUserAndAccountFromGoogleAuth({
+    const { account, isNewlyCreated } = await ensureUserAndAccountFromGoogleAuth({
       firebaseUser: user,
       preferredRole,
       existingAccounts: accounts,
@@ -351,6 +494,9 @@ export default function App() {
     setCurrentAccount(account);
     setActiveSection(account.role === 'master' ? 'accesos' : 'ux-dashboards');
     setViewMode('portal');
+    if (isNewlyCreated && account.role === 'candidate') {
+      void dispatchCandidateWelcomeEmail(account, 'Registro con Google Sign-In', user.uid);
+    }
     await syncWorkspaceFromFirestore(user, account.role, account.id);
   };
 
@@ -387,6 +533,9 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveAccountToFirestore(newAcc, firebaseUser.uid);
     }
+    if (newAcc.role === 'candidate') {
+      void dispatchCandidateWelcomeEmail(newAcc, 'Alta habilitada por Usuario Maestro');
+    }
     return newAcc;
   };
 
@@ -415,6 +564,7 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveAccountToFirestore(newAcc, firebaseUser.uid);
     }
+    void dispatchCandidateWelcomeEmail(newAcc, 'Auto-registro en Portal de Candidatos');
     return newAcc;
   };
 
@@ -446,8 +596,46 @@ export default function App() {
     }
   };
 
-  const handleSaveCandidateCv = (updatedCv: CandidateCvData) => {
+  const handleSaveCandidateCv = async (
+    updatedCv: CandidateCvData
+  ): Promise<{ notifiedEmail: string } | void> => {
     if (!currentAccount) return;
+    const prevCv = cvProfiles[currentAccount.id] || createDefaultCandidateCv(currentAccount);
+    const previousEmail = currentAccount.email;
+
+    const changedSections: string[] = [];
+    if (
+      prevCv.general.fullName !== updatedCv.general.fullName ||
+      prevCv.general.nationalId !== updatedCv.general.nationalId ||
+      prevCv.general.birthDate !== updatedCv.general.birthDate ||
+      prevCv.general.city !== updatedCv.general.city ||
+      prevCv.general.email !== updatedCv.general.email ||
+      prevCv.general.phone !== updatedCv.general.phone
+    ) {
+      changedSections.push('Datos generales');
+    }
+    if (prevCv.general.photoUrl !== updatedCv.general.photoUrl) {
+      changedSections.push('Fotografía de perfil');
+    }
+    if (prevCv.general.availability !== updatedCv.general.availability) {
+      changedSections.push('Disponibilidad laboral');
+    }
+    if (JSON.stringify(prevCv.experiences) !== JSON.stringify(updatedCv.experiences)) {
+      changedSections.push('Experiencia laboral');
+    }
+    if (JSON.stringify(prevCv.education) !== JSON.stringify(updatedCv.education)) {
+      changedSections.push('Formación académica');
+    }
+    if (JSON.stringify(prevCv.technicalSkills) !== JSON.stringify(updatedCv.technicalSkills)) {
+      changedSections.push('Conocimientos técnicos');
+    }
+    if (JSON.stringify(prevCv.references) !== JSON.stringify(updatedCv.references)) {
+      changedSections.push('Referencias laborales');
+    }
+    if (changedSections.length === 0) {
+      changedSections.push('Revisión y confirmación de perfil');
+    }
+
     setCvProfiles((prev) => ({
       ...prev,
       [currentAccount.id]: updatedCv,
@@ -479,6 +667,242 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveCvProfileToFirestore(currentAccount.id, firebaseUser.uid, updatedCv);
       void saveAccountToFirestore(updatedAccount, firebaseUser.uid);
+    }
+
+    await dispatchCandidateProfileUpdatedEmail({
+      account: updatedAccount,
+      changedSections,
+      previousEmail,
+      availability: updatedCv.general.availability,
+      city: updatedAccount.city,
+    });
+
+    return { notifiedEmail: updatedAccount.email };
+  };
+
+  const handleCandidateChangePassword = async (
+    newPassword: string
+  ): Promise<{ notifiedEmail?: string; error?: string }> => {
+    if (!currentAccount || currentAccount.role !== 'candidate') {
+      return { error: 'No hay una sesión de candidato activa.' };
+    }
+    const cleanPass = newPassword.trim();
+    if (cleanPass.length < 6) {
+      return { error: 'La contraseña debe tener al menos 6 caracteres.' };
+    }
+
+    const updatedAccount: ProvisionedAccount = {
+      ...currentAccount,
+      accessCode: cleanPass,
+    };
+    setCurrentAccount(updatedAccount);
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === currentAccount.id ? updatedAccount : a))
+    );
+
+    const activeCv = cvProfiles[currentAccount.id];
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    let subject = 'Confirmación de actualización de contraseña — Optimum Talent ATS+';
+    let body =
+      `Estimado/a ${updatedAccount.fullName},\n\n` +
+      `Te confirmamos que tu contraseña de acceso fue actualizada desde tu perfil el ${sentAt}.`;
+
+    try {
+      const response = await fetch('/api/candidates/profile-updated-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateName: updatedAccount.fullName,
+          candidateEmail: updatedAccount.email,
+          changedSections: ['Contraseña de acceso de la cuenta'],
+          availability: activeCv?.general.availability,
+          city: updatedAccount.city,
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data?.emailRecord) {
+        subject = String(data.emailRecord.subject || subject);
+        body = String(data.emailRecord.body || body);
+      }
+    } catch {
+      // Local fallback
+    }
+
+    const secNotif: CandidateNotification = {
+      id: `NOTIF-SEC-${updatedAccount.id}-${Date.now()}`,
+      candidateAccountId: updatedAccount.id,
+      type: 'recuperacion-contrasena',
+      title: 'Contraseña de Acceso Actualizada',
+      message: `Se actualizó tu clave de acceso desde el perfil y se envió correo de confirmación a ${updatedAccount.email}.`,
+      createdAt: sentAt,
+      read: false,
+      channels: {
+        platform: true,
+        email: {
+          sent: true,
+          toEmail: updatedAccount.email,
+          subject,
+          body,
+          sentAt,
+        },
+        whatsapp: {
+          sent: false,
+          toPhone: '',
+          message: '',
+          sentAt: '',
+        },
+      },
+    };
+
+    setCandidateNotifications((prev) => [secNotif, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveNotificationToFirestore(secNotif, firebaseUser.uid);
+    }
+
+    return { notifiedEmail: updatedAccount.email };
+  };
+
+  const handleRequestPasswordRecovery = async (payload: {
+    email: string;
+    role: 'company' | 'candidate';
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    deliveredExternally?: boolean;
+    sandboxPreview?: PasswordRecoveryPreview;
+  }> => {
+    const cleanEmail = payload.email.trim().toLowerCase();
+    const match = accounts.find(
+      (a) => a.role === payload.role && a.email.toLowerCase() === cleanEmail
+    );
+    if (!match) {
+      return {
+        ok: false,
+        error: `No encontramos una cuenta activa de ${
+          payload.role === 'company' ? 'Empresa' : 'Candidato'
+        } asociada a ${payload.email.trim()}.`,
+      };
+    }
+    if (match.status === 'Suspendido') {
+      return {
+        ok: false,
+        error: 'Esta cuenta se encuentra suspendida. Contacta al administrador maestro.',
+      };
+    }
+
+    try {
+      const response = await fetch('/api/auth/password-recovery/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: match.email,
+          fullName: match.fullName,
+          role: payload.role,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: data?.error || 'No se pudo generar el código de recuperación.',
+        };
+      }
+      return {
+        ok: true,
+        deliveredExternally: Boolean(data.deliveredExternally),
+        sandboxPreview: data.sandboxPreview as PasswordRecoveryPreview | undefined,
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'No se pudo conectar con el servidor de correo para enviar el código.',
+      };
+    }
+  };
+
+  const handleVerifyPasswordRecovery = async (payload: {
+    email: string;
+    role: 'company' | 'candidate';
+    code: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const cleanEmail = payload.email.trim().toLowerCase();
+    const match = accounts.find(
+      (a) => a.role === payload.role && a.email.toLowerCase() === cleanEmail
+    );
+    if (!match) {
+      return {
+        ok: false,
+        error: 'No se encontró la cuenta asociada a ese correo electrónico.',
+      };
+    }
+
+    try {
+      const response = await fetch('/api/auth/password-recovery/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: match.email,
+          role: payload.role,
+          code: payload.code.trim(),
+          newPassword: payload.newPassword.trim(),
+          fullName: match.fullName,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: data?.error || 'Código inválido o expirado.',
+        };
+      }
+
+      const cleanPass = payload.newPassword.trim();
+      setAccounts((prev) =>
+        prev.map((a) => (a.id === match.id ? { ...a, accessCode: cleanPass } : a))
+      );
+
+      if (match.role === 'candidate') {
+        const sentAt =
+          data?.emailRecord?.sentAt || new Date().toISOString().replace('T', ' ').slice(0, 16);
+        const recNotif: CandidateNotification = {
+          id: `NOTIF-REC-${match.id}-${Date.now()}`,
+          candidateAccountId: match.id,
+          type: 'recuperacion-contrasena',
+          title: 'Contraseña Restablecida Mediante Recuperación',
+          message: `Tu contraseña de acceso fue restablecida y se envió confirmación a ${match.email}.`,
+          createdAt: sentAt,
+          read: false,
+          channels: {
+            platform: true,
+            email: {
+              sent: true,
+              toEmail: match.email,
+              subject:
+                data?.emailRecord?.subject ||
+                'Confirmación: Tu contraseña ha sido restablecida — Optimum Talent ATS+',
+              body:
+                data?.emailRecord?.body ||
+                `Hola ${match.fullName}, tu contraseña asociada a ${match.email} fue restablecida.`,
+              sentAt,
+            },
+            whatsapp: {
+              sent: false,
+              toPhone: '',
+              message: '',
+              sentAt: '',
+            },
+          },
+        };
+        setCandidateNotifications((prev) => [recNotif, ...prev]);
+      }
+
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: 'No se pudo conectar con el servidor para verificar el código.',
+      };
     }
   };
 
@@ -1697,6 +2121,8 @@ export default function App() {
         onGoogleAuthenticated={handleGoogleAuthenticated}
         onRegisterCandidate={handleRegisterCandidate}
         onSubmitCompanyRequest={handleSubmitDemoLead}
+        onRequestPasswordRecovery={handleRequestPasswordRecovery}
+        onVerifyPasswordRecovery={handleVerifyPasswordRecovery}
         onBackToLanding={() => setViewMode('landing')}
       />
     );
@@ -1888,6 +2314,8 @@ export default function App() {
           <CandidateCvEditor
             cvData={activeCandidateCv}
             onSaveCv={handleSaveCandidateCv}
+            accountEmail={currentAccount.email}
+            onChangePassword={handleCandidateChangePassword}
           />
         ) : (
           <UxUiDashboardsSection

@@ -597,7 +597,14 @@
         },
         "type": {
           "type": "string",
-          "enum": ["avance-proceso", "nueva-vacante", "descarte-proceso"]
+          "enum": [
+            "avance-proceso",
+            "nueva-vacante",
+            "descarte-proceso",
+            "alta-candidato",
+            "actualizacion-perfil",
+            "recuperacion-contrasena"
+          ]
         },
         "title": {
           "type": "string",

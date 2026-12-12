@@ -429,7 +429,10 @@ export interface JobApplication {
 export type CandidateNotificationType =
   | 'avance-proceso'
   | 'nueva-vacante'
-  | 'descarte-proceso';
+  | 'descarte-proceso'
+  | 'alta-candidato'
+  | 'actualizacion-perfil'
+  | 'recuperacion-contrasena';
 
 export interface NotificationChannelDispatch {
   platform: boolean;

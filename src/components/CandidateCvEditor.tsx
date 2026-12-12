@@ -9,6 +9,7 @@ import {
   FileUp,
   GraduationCap,
   Loader2,
+  Lock,
   Pencil,
   PhoneCall,
   Plus,
@@ -29,7 +30,13 @@ import {
 
 interface CandidateCvEditorProps {
   cvData: CandidateCvData;
-  onSaveCv: (updated: CandidateCvData) => void;
+  onSaveCv: (
+    updated: CandidateCvData
+  ) => void | Promise<{ notifiedEmail?: string } | void>;
+  accountEmail?: string;
+  onChangePassword?: (
+    newPassword: string
+  ) => Promise<{ notifiedEmail?: string; error?: string }>;
   defaultMode?: 'view' | 'edit';
 }
 
@@ -118,11 +125,20 @@ function fileToBase64(file: File): Promise<string> {
 export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
   cvData,
   onSaveCv,
+  accountEmail,
+  onChangePassword,
   defaultMode = 'edit',
 }) => {
   const [mode, setMode] = useState<'view' | 'edit'>(defaultMode);
   const [draft, setDraft] = useState<CandidateCvData>(() => ensureCompleteStructure(cvData));
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordStatus, setPasswordStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [updatingPassword, setUpdatingPassword] = useState(false);
   const [parsingCv, setParsingCv] = useState<boolean>(false);
   const [parseStatus, setParseStatus] = useState<{
     type: 'success' | 'error';
@@ -472,16 +488,61 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
     }));
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const updatedPayload: CandidateCvData = {
       ...draft,
       updatedAt: new Date().toISOString().slice(0, 10),
     };
-    onSaveCv(updatedPayload);
-    setSavedBanner('Tu perfil y Currículum Vitae han sido guardados y sincronizados correctamente.');
+    const result = await onSaveCv(updatedPayload);
+    const notifiedEmail =
+      (result && typeof result === 'object' && result.notifiedEmail) ||
+      updatedPayload.general.email ||
+      accountEmail;
+    setSavedBanner(
+      notifiedEmail
+        ? `Tu perfil y Currículum Vitae han sido guardados. Se envió correo electrónico de confirmación a ${notifiedEmail}.`
+        : 'Tu perfil y Currículum Vitae han sido guardados y sincronizados correctamente.'
+    );
     setMode('view');
-    setTimeout(() => setSavedBanner(null), 5000);
+    setTimeout(() => setSavedBanner(null), 6500);
+  };
+
+  const handlePasswordUpdate = async () => {
+    if (!onChangePassword) return;
+    setPasswordStatus(null);
+    if (newPassword.trim().length < 6) {
+      setPasswordStatus({
+        type: 'error',
+        message: 'La nueva contraseña debe tener al menos 6 caracteres.',
+      });
+      return;
+    }
+    if (newPassword.trim() !== confirmPassword.trim()) {
+      setPasswordStatus({
+        type: 'error',
+        message: 'Las contraseñas ingresadas no coinciden.',
+      });
+      return;
+    }
+    setUpdatingPassword(true);
+    try {
+      const res = await onChangePassword(newPassword.trim());
+      if (res.error) {
+        setPasswordStatus({ type: 'error', message: res.error });
+        return;
+      }
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordStatus({
+        type: 'success',
+        message: res.notifiedEmail
+          ? `Contraseña actualizada. Se envió correo de confirmación a ${res.notifiedEmail}.`
+          : 'Contraseña actualizada correctamente.',
+      });
+    } finally {
+      setUpdatingPassword(false);
+    }
   };
 
   const nonEmptySkills = draft.technicalSkills.filter((s) => s.name.trim() !== '');
@@ -547,6 +608,7 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
 
       {/* EDIT MODE */}
       {mode === 'edit' ? (
+        <>
         <form onSubmit={handleSave} className="space-y-6">
           {/* AUTOCOMPLETE FROM PDF OR WORD */}
           <section className="bg-[#0C336B] text-white rounded-xl p-6 space-y-4">
@@ -1196,17 +1258,90 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
           {/* Save Footer */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <span className="text-xs text-slate-600">
-              Al guardar, tu fotografía y currículum actualizado quedarán disponibles para postulaciones en Optimum Talent ATS+.
+              Al guardar, tu perfil actualizado quedará listo para postulaciones y enviaremos una confirmación al correo asociado ({draft.general.email || accountEmail || 'tu perfil'}).
             </span>
             <button
               type="submit"
-              className="px-6 py-3 rounded-lg bg-[#0C336B] text-white text-sm font-semibold hover:bg-[#0F7E8E] transition-colors inline-flex items-center justify-center gap-2"
+              className="px-6 py-3 rounded-lg bg-[#0C336B] text-white text-sm font-semibold hover:bg-[#0F7E8E] transition-colors inline-flex items-center justify-center gap-2 shrink-0"
             >
               <Save className="w-4 h-4 text-[#EAB021]" />
               Guardar Perfil y Currículum Vitae
             </button>
           </div>
         </form>
+
+        {onChangePassword && (
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#0F7E8E]" />
+                <h4 className="font-display font-bold text-base text-[#0C336B]">
+                  6. Seguridad de Cuenta y Cambio de Contraseña
+                </h4>
+              </div>
+              <span className="text-xs text-slate-500">
+                Correo asociado: <strong className="text-[#0C336B]">{draft.general.email || accountEmail || 'Sin definir'}</strong>
+              </span>
+            </div>
+
+            {passwordStatus && (
+              <div
+                className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
+                  passwordStatus.type === 'success'
+                    ? 'bg-[#F0FDF4] border-emerald-200 text-[#15803D]'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                {passwordStatus.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                )}
+                <span>{passwordStatus.message}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nueva Contraseña (mín. 6 caracteres)
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Ingresa nueva contraseña"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F7E8E]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Confirmar Nueva Contraseña
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Repite la nueva contraseña"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F7E8E]"
+                />
+              </div>
+              <div>
+                <button
+                  type="button"
+                  disabled={updatingPassword}
+                  onClick={handlePasswordUpdate}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#0F7E8E] text-white text-xs font-semibold hover:bg-[#0C336B] transition-colors disabled:opacity-60"
+                >
+                  {updatingPassword ? 'Actualizando...' : 'Actualizar Contraseña y Notificar'}
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+      </>
       ) : (
         /* FORMATTED DIGITAL CV PREVIEW MODE */
         <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">

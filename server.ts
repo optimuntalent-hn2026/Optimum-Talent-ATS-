@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -9,6 +10,55 @@ import { GoogleGenAI, Type } from '@google/genai';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = 3000;
+
+interface PasswordResetTokenRecord {
+  email: string;
+  role: 'candidate' | 'company';
+  salt: string;
+  codeHash: string;
+  expiresAt: number;
+  attempts: number;
+}
+
+const passwordResetTokens = new Map<string, PasswordResetTokenRecord>();
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function hashRecoveryCode(code: string, salt: string): string {
+  return crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+}
+
+async function dispatchTransactionalEmail(params: {
+  to: string;
+  cc?: string;
+  subject: string;
+  text: string;
+}): Promise<{ deliveredExternally: boolean }> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  if (!apiKey) {
+    return { deliveredExternally: false };
+  }
+  const fromAddress =
+    process.env.MAIL_FROM?.trim() || 'Optimum Talent ATS+ <onboarding@resend.dev>';
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [params.to],
+        ...(params.cc ? { cc: [params.cc] } : {}),
+        subject: params.subject,
+        text: params.text,
+      }),
+    });
+    return { deliveredExternally: response.ok };
+  } catch {
+    return { deliveredExternally: false };
+  }
+}
 
 function extractReadableTextFromLegacyDoc(buffer: Buffer): string {
   // Best-effort extraction of UTF-16LE and ASCII text runs from legacy .doc binary files
@@ -581,6 +631,338 @@ async function startServer() {
         body,
         sentAt,
         type: 'activacion-demo-5d',
+      },
+    });
+  });
+
+  app.post('/api/candidates/welcome-email', async (req, res) => {
+    const {
+      candidateName,
+      candidateEmail,
+      city,
+      country,
+      specialty,
+      origin,
+    } = req.body as {
+      candidateName?: string;
+      candidateEmail?: string;
+      city?: string;
+      country?: string;
+      specialty?: string;
+      origin?: string;
+    };
+
+    const normalizedEmail =
+      typeof candidateEmail === 'string' ? candidateEmail.trim() : '';
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      res.status(400).json({
+        error: 'Se requiere un correo electrónico válido para enviar la confirmación de alta.',
+      });
+      return;
+    }
+
+    const toName =
+      typeof candidateName === 'string' && candidateName.trim()
+        ? candidateName.trim().slice(0, 160)
+        : 'Candidato/a';
+    const cityLabel =
+      typeof city === 'string' && city.trim() ? city.trim().slice(0, 120) : 'Tegucigalpa';
+    const countryLabel =
+      typeof country === 'string' && country.trim() ? country.trim().slice(0, 80) : 'Honduras';
+    const specialtyLabel =
+      typeof specialty === 'string' && specialty.trim()
+        ? specialty.trim().slice(0, 160)
+        : 'Perfil Profesional Verificado';
+    const sourceLabel =
+      typeof origin === 'string' && origin.trim()
+        ? origin.trim().slice(0, 100)
+        : 'Portal de Candidatos Optimum Talent ATS+';
+
+    const subject = `Confirmación de Alta de Usuario de Candidato — Optimum Talent ATS+`;
+    const body =
+      `Estimado/a ${toName},\n\n` +
+      `¡Bienvenido/a a Optimum Talent ATS+! Confirmamos que tu cuenta de candidato ha sido dada de alta exitosamente.\n\n` +
+      `Resumen de tu perfil asociado:\n` +
+      `• Correo electrónico asociado: ${normalizedEmail}\n` +
+      `• Especialidad / Perfil: ${specialtyLabel}\n` +
+      `• Ubicación: ${cityLabel}, ${countryLabel}\n` +
+      `• Origen del registro: ${sourceLabel}\n\n` +
+      `A partir de ahora recibirás confirmaciones automáticas en este correo cada vez que actualices tu perfil o avances en tus procesos de selección. También puedes iniciar sesión y completar tu Currículum Vitae digital para postularte a nuestras plazas vacantes.\n\n` +
+      `Atentamente,\nEquipo Optimum Talent ATS+`;
+
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const delivery = await dispatchTransactionalEmail({
+      to: normalizedEmail,
+      subject,
+      text: body,
+    });
+    console.log(
+      `[Optimum Talent Mailer] Confirmación de alta de candidato enviada a ${normalizedEmail} (externo: ${delivery.deliveredExternally})`
+    );
+
+    res.json({
+      ok: true,
+      deliveredExternally: delivery.deliveredExternally,
+      emailRecord: {
+        toEmail: normalizedEmail,
+        subject,
+        body,
+        sentAt,
+      },
+    });
+  });
+
+  app.post('/api/candidates/profile-updated-email', async (req, res) => {
+    const {
+      candidateName,
+      candidateEmail,
+      previousEmail,
+      changedSections,
+      availability,
+      city,
+    } = req.body as {
+      candidateName?: string;
+      candidateEmail?: string;
+      previousEmail?: string;
+      changedSections?: unknown;
+      availability?: string;
+      city?: string;
+    };
+
+    const normalizedEmail =
+      typeof candidateEmail === 'string' ? candidateEmail.trim() : '';
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      res.status(400).json({
+        error: 'Se requiere el correo electrónico asociado al perfil del candidato.',
+      });
+      return;
+    }
+
+    const toName =
+      typeof candidateName === 'string' && candidateName.trim()
+        ? candidateName.trim().slice(0, 160)
+        : 'Candidato/a';
+    const sections = Array.isArray(changedSections)
+      ? changedSections
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .slice(0, 12)
+          .map((s) => s.trim().slice(0, 80))
+      : [];
+    const sectionsList =
+      sections.length > 0
+        ? sections.map((s) => `• ${s}`).join('\n')
+        : '• Datos del perfil y Currículum Vitae digital';
+    const prevEmailClean =
+      typeof previousEmail === 'string' &&
+      EMAIL_REGEX.test(previousEmail.trim()) &&
+      previousEmail.trim().toLowerCase() !== normalizedEmail.toLowerCase()
+        ? previousEmail.trim()
+        : '';
+
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const subject = `Confirmación de actualización en tu perfil de candidato — Optimum Talent ATS+`;
+    const body =
+      `Estimado/a ${toName},\n\n` +
+      `Te confirmamos que se registraron cambios en tu perfil de candidato y Currículum Vitae dentro de Optimum Talent ATS+ el ${sentAt}.\n\n` +
+      `Secciones actualizadas:\n${sectionsList}\n\n` +
+      `Datos de contacto vigentes:\n` +
+      `• Correo asociado: ${normalizedEmail}\n` +
+      (city ? `• Ciudad: ${String(city).trim().slice(0, 120)}\n` : '') +
+      (availability
+        ? `• Disponibilidad laboral: ${String(availability).trim().slice(0, 120)}\n`
+        : '') +
+      `\nSi tú realizaste estos cambios no necesitas hacer nada más. Si no reconoces esta actualización, te recomendamos recuperar tu contraseña de inmediato desde el portal de acceso.\n\n` +
+      `Atentamente,\nEquipo Optimum Talent ATS+`;
+
+    const delivery = await dispatchTransactionalEmail({
+      to: normalizedEmail,
+      cc: prevEmailClean || undefined,
+      subject,
+      text: body,
+    });
+    console.log(
+      `[Optimum Talent Mailer] Confirmación de cambios de perfil enviada a ${normalizedEmail}${prevEmailClean ? ` (CC anterior: ${prevEmailClean})` : ''}`
+    );
+
+    res.json({
+      ok: true,
+      deliveredExternally: delivery.deliveredExternally,
+      emailRecord: {
+        toEmail: normalizedEmail,
+        subject,
+        body,
+        sentAt,
+      },
+    });
+  });
+
+  app.post('/api/auth/password-recovery/request', async (req, res) => {
+    const { email, fullName, role } = req.body as {
+      email?: string;
+      fullName?: string;
+      role?: string;
+    };
+
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const targetRole: 'candidate' | 'company' = role === 'company' ? 'company' : 'candidate';
+
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      res.status(400).json({
+        error: 'Ingresa un correo electrónico válido para enviar el código de recuperación.',
+      });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const salt = crypto.randomBytes(16).toString('hex');
+    const codeHash = hashRecoveryCode(code, salt);
+    const tokenKey = `${targetRole}:${normalizedEmail}`;
+
+    passwordResetTokens.set(tokenKey, {
+      email: normalizedEmail,
+      role: targetRole,
+      salt,
+      codeHash,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      attempts: 0,
+    });
+
+    const recipientName =
+      typeof fullName === 'string' && fullName.trim()
+        ? fullName.trim().slice(0, 160)
+        : 'Usuario/a';
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const subject = `Código de recuperación de contraseña — Optimum Talent ATS+`;
+    const body =
+      `Hola ${recipientName},\n\n` +
+      `Recibimos una solicitud para recuperar la contraseña de acceso de tu cuenta (${targetRole === 'company' ? 'Portal Empresas' : 'Portal Candidatos'}) asociada a ${normalizedEmail}.\n\n` +
+      `Tu código de verificación de 6 dígitos es: ${code}\n` +
+      `Este código expira en 15 minutos.\n\n` +
+      `Si no solicitaste restablecer tu contraseña, puedes ignorar este correo de forma segura.\n\n` +
+      `Atentamente,\nSeguridad de Acceso · Optimum Talent ATS+`;
+
+    const delivery = await dispatchTransactionalEmail({
+      to: normalizedEmail,
+      subject,
+      text: body,
+    });
+    console.log(
+      `[Optimum Talent Auth] Solicitud de recuperación de contraseña generada para ${normalizedEmail} (${targetRole})`
+    );
+
+    res.json({
+      ok: true,
+      deliveredExternally: delivery.deliveredExternally,
+      sentAt,
+      expiresInMinutes: 15,
+      sandboxPreview: delivery.deliveredExternally
+        ? undefined
+        : {
+            toEmail: normalizedEmail,
+            subject,
+            body,
+            sentAt,
+          },
+    });
+  });
+
+  app.post('/api/auth/password-recovery/verify', async (req, res) => {
+    const { email, role, code, newPassword, fullName } = req.body as {
+      email?: string;
+      role?: string;
+      code?: string;
+      newPassword?: string;
+      fullName?: string;
+    };
+
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const targetRole: 'candidate' | 'company' = role === 'company' ? 'company' : 'candidate';
+    const cleanCode = typeof code === 'string' ? code.trim() : '';
+    const cleanPass = typeof newPassword === 'string' ? newPassword.trim() : '';
+
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      res.status(400).json({ error: 'Correo electrónico inválido.' });
+      return;
+    }
+    if (!/^\d{6}$/.test(cleanCode)) {
+      res.status(400).json({ error: 'El código de verificación debe tener exactamente 6 dígitos.' });
+      return;
+    }
+    if (cleanPass.length < 6 || cleanPass.length > 128) {
+      res.status(400).json({
+        error: 'La nueva contraseña debe tener entre 6 y 128 caracteres.',
+      });
+      return;
+    }
+
+    const tokenKey = `${targetRole}:${normalizedEmail}`;
+    const stored = passwordResetTokens.get(tokenKey);
+    if (!stored) {
+      res.status(400).json({
+        error: 'No hay una solicitud de recuperación activa para este correo. Solicita un nuevo código.',
+      });
+      return;
+    }
+    if (Date.now() > stored.expiresAt) {
+      passwordResetTokens.delete(tokenKey);
+      res.status(400).json({
+        error: 'El código de recuperación expiró. Solicita un nuevo código.',
+      });
+      return;
+    }
+    if (stored.attempts >= 5) {
+      passwordResetTokens.delete(tokenKey);
+      res.status(429).json({
+        error: 'Se superó el número máximo de intentos. Solicita un nuevo código.',
+      });
+      return;
+    }
+
+    const candidateHash = hashRecoveryCode(cleanCode, stored.salt);
+    const matches = crypto.timingSafeEqual(
+      Buffer.from(candidateHash, 'hex'),
+      Buffer.from(stored.codeHash, 'hex')
+    );
+
+    if (!matches) {
+      stored.attempts += 1;
+      passwordResetTokens.set(tokenKey, stored);
+      res.status(400).json({
+        error: `Código incorrecto. Te quedan ${Math.max(0, 5 - stored.attempts)} intento(s).`,
+      });
+      return;
+    }
+
+    passwordResetTokens.delete(tokenKey);
+
+    const recipientName =
+      typeof fullName === 'string' && fullName.trim()
+        ? fullName.trim().slice(0, 160)
+        : 'Usuario/a';
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const subject = `Confirmación: Tu contraseña ha sido restablecida — Optimum Talent ATS+`;
+    const body =
+      `Hola ${recipientName},\n\n` +
+      `Te confirmamos que la contraseña de tu cuenta asociada a ${normalizedEmail} fue actualizada correctamente el ${sentAt}.\n\n` +
+      `Ya puedes ingresar a Optimum Talent ATS+ utilizando tu nueva contraseña.\n\n` +
+      `Atentamente,\nSeguridad de Acceso · Optimum Talent ATS+`;
+
+    await dispatchTransactionalEmail({
+      to: normalizedEmail,
+      subject,
+      text: body,
+    });
+    console.log(
+      `[Optimum Talent Auth] Contraseña restablecida y confirmada por correo para ${normalizedEmail}`
+    );
+
+    res.json({
+      ok: true,
+      emailRecord: {
+        toEmail: normalizedEmail,
+        subject,
+        body,
+        sentAt,
       },
     });
   });

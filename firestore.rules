@@ -314,7 +314,14 @@ service cloud.firestore {
         data.id == pathNotifId &&
         isValidId(data.candidateAccountId) &&
         isValidId(data.candidateUid) &&
-        data.type in ['avance-proceso', 'nueva-vacante', 'descarte-proceso'] &&
+        data.type in [
+          'avance-proceso',
+          'nueva-vacante',
+          'descarte-proceso',
+          'alta-candidato',
+          'actualizacion-perfil',
+          'recuperacion-contrasena'
+        ] &&
         isReqStr(data, 'title', 1, 260) &&
         isReqStr(data, 'message', 1, 2000) &&
         isOptStr(data, 'createdDateLabel', 40) &&
