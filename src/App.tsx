@@ -582,15 +582,64 @@ export default function App() {
   };
 
   const handleDeleteAccount = (accountId: string) => {
+    if (currentAccount && currentAccount.role !== 'master') return;
+    const targetAcc = accounts.find((a) => a.id === accountId && a.role !== 'master');
+    if (!targetAcc) return;
+
     setAccounts((prev) =>
       prev.filter((a) => !(a.id === accountId && a.role !== 'master'))
     );
-    setCvProfiles((prev) => {
-      if (!prev[accountId]) return prev;
-      const copy = { ...prev };
-      delete copy[accountId];
-      return copy;
-    });
+
+    if (targetAcc.role === 'candidate') {
+      setCvProfiles((prev) => {
+        if (!prev[accountId]) return prev;
+        const copy = { ...prev };
+        delete copy[accountId];
+        return copy;
+      });
+    }
+
+    if (targetAcc.role === 'company') {
+      const ownedJobs = jobPostings.filter((j) => j.createdByAccountId === accountId);
+      if (ownedJobs.length > 0) {
+        setJobPostings((prev) => prev.filter((j) => j.createdByAccountId !== accountId));
+        if (canSyncFirestore && firebaseUser) {
+          for (const job of ownedJobs) {
+            void deleteJobPostingFromFirestore(job.id);
+          }
+        }
+      }
+
+      const linkedLeads = demoLeads.filter((l) => l.linkedAccountId === accountId);
+      if (linkedLeads.length > 0) {
+        setDemoLeads((prev) =>
+          prev.map((l) =>
+            l.linkedAccountId === accountId
+              ? {
+                  ...l,
+                  status: 'Pendiente',
+                  linkedAccountId: undefined,
+                  demoExpiresAt: undefined,
+                }
+              : l
+          )
+        );
+        if (canSyncFirestore && firebaseUser) {
+          for (const lead of linkedLeads) {
+            void saveDemoLeadToFirestore(
+              {
+                ...lead,
+                status: 'Pendiente',
+                linkedAccountId: undefined,
+                demoExpiresAt: undefined,
+              },
+              firebaseUser.uid
+            );
+          }
+        }
+      }
+    }
+
     if (canSyncFirestore && firebaseUser) {
       void deleteAccountFromFirestore(accountId);
     }

@@ -209,7 +209,11 @@ export const MasterAccessSection: React.FC<MasterAccessSectionProps> = ({
   const handleConfirmDelete = (acc: ProvisionedAccount) => {
     onDeleteAccount(acc.id);
     setConfirmDeleteId(null);
-    setFeedback(`Perfil de ${acc.fullName} (${acc.email}) eliminado permanentemente.`);
+    setFeedback(
+      acc.role === 'company'
+        ? `Perfil empresarial de ${acc.organization} (${acc.email}) eliminado permanentemente.`
+        : `Perfil de ${acc.fullName} (${acc.email}) eliminado permanentemente.`
+    );
   };
 
   const copyCredentials = (acc: ProvisionedAccount) => {
@@ -738,6 +742,9 @@ export const MasterAccessSection: React.FC<MasterAccessSectionProps> = ({
                             <td className="py-3 px-4 text-right whitespace-nowrap">
                               {isConfirmingDelete ? (
                                 <div className="inline-flex items-center gap-1.5">
+                                  <span className="text-[11px] font-semibold text-red-700 mr-0.5">
+                                    {acc.role === 'company' ? '¿Eliminar empresa?' : '¿Eliminar perfil?'}
+                                  </span>
                                   <button
                                     type="button"
                                     onClick={() => handleConfirmDelete(acc)}
@@ -811,11 +818,20 @@ export const MasterAccessSection: React.FC<MasterAccessSectionProps> = ({
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
-                                  {acc.role === 'candidate' && (
+                                  {acc.role !== 'master' && (
                                     <button
                                       type="button"
                                       onClick={() => setConfirmDeleteId(acc.id)}
-                                      title={`Eliminar perfil de ${acc.fullName}`}
+                                      title={
+                                        acc.role === 'company'
+                                          ? `Eliminar perfil de empresa ${acc.organization}`
+                                          : `Eliminar perfil de ${acc.fullName}`
+                                      }
+                                      aria-label={
+                                        acc.role === 'company'
+                                          ? `Eliminar empresa ${acc.organization}`
+                                          : `Eliminar candidato ${acc.fullName}`
+                                      }
                                       className="p-1.5 rounded border border-red-200 text-red-600 hover:bg-red-50 inline-flex"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
