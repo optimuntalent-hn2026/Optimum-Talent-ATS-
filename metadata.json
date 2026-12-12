@@ -1,0 +1,6 @@
+{
+  "name": "Optimum Talent",
+  "description": "Plataforma SaaS empresarial de atracción, evaluación psicométrica, ATS inteligente, analítica de talento y capacitación corporativa para Honduras y Centroamérica.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

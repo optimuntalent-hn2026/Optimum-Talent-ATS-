@@ -1,0 +1,730 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user identity and role assignment record isolated from public reads.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Verified user email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Display name of the user."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["master", "company", "candidate"],
+          "description": "Authorization role of the user."
+        },
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Linked Optimum Talent account ID."
+        },
+        "organization": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Organization or specialty label."
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "City of residence or headquarters."
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Country of operation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "accountId", "createdAt", "updatedAt"]
+    },
+    "ProvisionedAccount": {
+      "title": "ProvisionedAccount",
+      "description": "Optimum Talent ATS+ provisioned account metadata for master, company, or candidate profiles.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Account identifier."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase UID of the account owner or provisioning admin."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["master", "company", "candidate"],
+          "description": "Account profile role."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Full name of account holder."
+        },
+        "organization": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Company or candidate profile label."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Account email address."
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "City."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Country."
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["Básico", "Profesional", "Enterprise"],
+          "description": "Subscription tier."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Activo", "Suspendido"],
+          "description": "Account status."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Creator email or label."
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "Optional compact company logo URL or data URL."
+        },
+        "isDemo": {
+          "type": "boolean",
+          "description": "Whether account is a 5-day trial demo."
+        },
+        "demoDurationDays": {
+          "type": "number",
+          "description": "Demo duration in days."
+        },
+        "demoStartedAt": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Demo start ISO date."
+        },
+        "demoExpiresAt": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Demo expiration ISO date."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "role",
+        "fullName",
+        "organization",
+        "email",
+        "city",
+        "country",
+        "status",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DemoRequestLead": {
+      "title": "DemoRequestLead",
+      "description": "Enterprise 5-day demo onboarding request.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contactName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "whatsapp": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "planInterest": {
+          "type": "string",
+          "enum": ["Plan Básico", "Plan Profesional", "Plan Enterprise"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pendiente", "Demo 5 Días Activa", "Perfil Creado"]
+        },
+        "submittedAt": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "source": {
+          "type": "string",
+          "enum": ["Landing Demo", "Portal Empresas"]
+        },
+        "linkedAccountId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "demoExpiresAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "contactName",
+        "companyName",
+        "email",
+        "whatsapp",
+        "country",
+        "planInterest",
+        "status",
+        "submittedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CandidateCv": {
+      "title": "CandidateCv",
+      "description": "Candidate digital CV containing personal details, work experience, education, skills, and references.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "general": {
+          "type": "object",
+          "description": "General personal data map."
+        },
+        "experiences": {
+          "type": "array",
+          "description": "Bounded list of work experience records (max 25)."
+        },
+        "education": {
+          "type": "array",
+          "description": "Bounded list of education records (max 15)."
+        },
+        "technicalSkills": {
+          "type": "array",
+          "description": "Bounded list of technical skills (max 40)."
+        },
+        "references": {
+          "type": "array",
+          "description": "Bounded list of work references (max 15)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "accountId",
+        "ownerUid",
+        "general",
+        "experiences",
+        "education",
+        "technicalSkills",
+        "references",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobPosting": {
+      "title": "JobPosting",
+      "description": "Job vacancy published or pending approval in the vacancies portal.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "modality": {
+          "type": "string",
+          "enum": ["Presencial", "Híbrido", "Remoto"]
+        },
+        "salaryRange": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "requirements": {
+          "type": "object",
+          "description": "Minimum education, experience years, and required skills."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Publicada", "Pendiente de Aprobación", "Rechazada", "Cerrada"]
+        },
+        "createdByRole": {
+          "type": "string",
+          "enum": ["master", "company", "candidate"]
+        },
+        "createdByAccountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "approvedAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "approvedBy": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "companyName",
+        "department",
+        "city",
+        "country",
+        "modality",
+        "salaryRange",
+        "description",
+        "requirements",
+        "status",
+        "createdByRole",
+        "createdByAccountId",
+        "createdByUid",
+        "createdByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobApplication": {
+      "title": "JobApplication",
+      "description": "Candidate application to a job posting, including 70% threshold evaluation and RHR-01 form.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "companyOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "candidateAccountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "candidateUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "candidateName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "candidateEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "candidateCity": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "appliedAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Postulado",
+            "Filtro IA / Revisión",
+            "Evaluación Psicométrica",
+            "Entrevista",
+            "Oferta",
+            "Contratado",
+            "Descartado"
+          ]
+        },
+        "matchPercentage": {
+          "type": "number"
+        },
+        "autoDecision": {
+          "type": "string",
+          "enum": ["Aprobado para Avanzar", "Descartado Automáticamente"]
+        },
+        "autoDecisionNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "evaluatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "rejectionEmail": {
+          "type": "object"
+        },
+        "followUpMessages": {
+          "type": "array"
+        },
+        "advanceNotifications": {
+          "type": "array"
+        },
+        "employmentApplicationForm": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "jobId",
+        "jobTitle",
+        "companyName",
+        "candidateAccountId",
+        "candidateUid",
+        "candidateName",
+        "candidateEmail",
+        "candidateCity",
+        "appliedAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CandidateNotification": {
+      "title": "CandidateNotification",
+      "description": "Multi-channel notification record for candidate stage advancements, new jobs, and updates.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "candidateAccountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "candidateUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["avance-proceso", "nueva-vacante", "descarte-proceso"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "createdDateLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "jobId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "jobTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "applicationId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "previousStage": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "newStage": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "channels": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "candidateAccountId",
+        "candidateUid",
+        "type",
+        "title",
+        "message",
+        "read",
+        "channels",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Explicit admin RBAC marker document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user identity and role records."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Explicit administrator privileges for Optimum Talent master operators."
+    },
+    "/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/ProvisionedAccount" },
+      "description": "Provisioned Master, Company, and Candidate accounts."
+    },
+    "/demoLeads/{leadId}": {
+      "schema": { "$ref": "#/entities/DemoRequestLead" },
+      "description": "Enterprise 5-day demo requests."
+    },
+    "/cvProfiles/{accountId}": {
+      "schema": { "$ref": "#/entities/CandidateCv" },
+      "description": "Digital CV profiles for candidates."
+    },
+    "/jobPostings/{jobId}": {
+      "schema": { "$ref": "#/entities/JobPosting" },
+      "description": "Job postings created by Optimum Talent or Client Companies."
+    },
+    "/jobApplications/{applicationId}": {
+      "schema": { "$ref": "#/entities/JobApplication" },
+      "description": "Candidate job applications with automated 70% evaluation and RHR-01 forms."
+    },
+    "/candidateNotifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/CandidateNotification" },
+      "description": "Multi-channel candidate notifications (Platform, Email, WhatsApp)."
+    }
+  }
+}

@@ -1,0 +1,604 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // GLOBAL HARDENED HELPER PRIMITIVES
+    // =========================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email.lower() == 'optimuntalent@gmail.com'
+      );
+    }
+
+    function isCompanyUser() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'company';
+    }
+
+    function isCompanyOwnerOfAccount(accountId) {
+      return isCompanyUser() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountId == accountId;
+    }
+
+    function isCompanyAuthorizedForJob(jobId) {
+      return isCompanyUser() &&
+        exists(/databases/$(database)/documents/jobPostings/$(jobId)) && (
+          get(/databases/$(database)/documents/jobPostings/$(jobId)).data.createdByUid == request.auth.uid ||
+          get(/databases/$(database)/documents/jobPostings/$(jobId)).data.createdByAccountId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountId
+        );
+    }
+
+    function isReqStr(data, field, minLen, maxLen) {
+      return (field in data) && data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptNum(data, field, minVal, maxVal) {
+      return !(field in data) || ((data[field] is int || data[field] is float) && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidStringList(listVal, maxItems, maxItemLen) {
+      return listVal is list &&
+        listVal.size() <= maxItems &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= maxItemLen));
+    }
+
+    function isValidMapList(listVal, maxItems) {
+      return listVal is list &&
+        listVal.size() <= maxItems &&
+        (listVal.size() == 0 || listVal[0] is map);
+    }
+
+    function isOptMapList(data, field, maxItems) {
+      return !(field in data) || isValidMapList(data[field], maxItems);
+    }
+
+    // =========================================================
+    // ENTITY VALIDATION BLUEPRINTS (Anti-Update-Gap)
+    // =========================================================
+    function isValidUserProfile(data, pathUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'accountId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'accountId', 'organization', 'city', 'country', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == pathUid &&
+        isReqStr(data, 'email', 3, 200) &&
+        isReqStr(data, 'displayName', 1, 160) &&
+        data.role in ['master', 'company', 'candidate'] &&
+        isValidId(data.accountId) &&
+        isOptStr(data, 'organization', 200) &&
+        isOptStr(data, 'city', 120) &&
+        isOptStr(data, 'country', 80) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, pathUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == pathUid &&
+        isReqStr(data, 'email', 3, 200) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccount(data, pathAccountId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'role', 'fullName', 'organization', 'email',
+          'city', 'country', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'role', 'fullName', 'organization', 'email',
+          'city', 'country', 'planTier', 'status', 'createdBy', 'logoUrl',
+          'isDemo', 'demoDurationDays', 'demoStartedAt', 'demoExpiresAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == pathAccountId &&
+        isValidId(data.ownerUid) &&
+        data.role in ['master', 'company', 'candidate'] &&
+        isReqStr(data, 'fullName', 1, 160) &&
+        isReqStr(data, 'organization', 1, 200) &&
+        isReqStr(data, 'email', 3, 200) &&
+        isReqStr(data, 'city', 1, 120) &&
+        isReqStr(data, 'country', 1, 80) &&
+        (!( 'planTier' in data ) || data.planTier in ['Básico', 'Profesional', 'Enterprise']) &&
+        data.status in ['Activo', 'Suspendido'] &&
+        isReqStr(data, 'createdBy', 1, 200) &&
+        isOptStr(data, 'logoUrl', 65536) &&
+        isOptBool(data, 'isDemo') &&
+        isOptNum(data, 'demoDurationDays', 1, 365) &&
+        isOptStr(data, 'demoStartedAt', 32) &&
+        isOptStr(data, 'demoExpiresAt', 32) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDemoLead(data, pathLeadId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'contactName', 'companyName', 'email',
+          'whatsapp', 'country', 'planInterest', 'status', 'submittedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'contactName', 'companyName', 'email',
+          'whatsapp', 'country', 'planInterest', 'status', 'submittedAt',
+          'source', 'linkedAccountId', 'demoExpiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == pathLeadId &&
+        isValidId(data.ownerUid) &&
+        isReqStr(data, 'contactName', 1, 160) &&
+        isReqStr(data, 'companyName', 1, 200) &&
+        isReqStr(data, 'email', 3, 200) &&
+        isReqStr(data, 'whatsapp', 3, 60) &&
+        isReqStr(data, 'country', 1, 80) &&
+        data.planInterest in ['Plan Básico', 'Plan Profesional', 'Plan Enterprise'] &&
+        data.status in ['Pendiente', 'Demo 5 Días Activa', 'Perfil Creado'] &&
+        isReqStr(data, 'submittedAt', 4, 32) &&
+        (!( 'source' in data ) || data.source in ['Landing Demo', 'Portal Empresas']) &&
+        isOptStr(data, 'linkedAccountId', 128) &&
+        isOptStr(data, 'demoExpiresAt', 32) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCvProfile(data, pathAccountId) {
+      return data.keys().hasAll([
+          'accountId', 'ownerUid', 'general', 'experiences',
+          'education', 'technicalSkills', 'references', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'accountId', 'ownerUid', 'general', 'experiences',
+          'education', 'technicalSkills', 'references', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.accountId) &&
+        data.accountId == pathAccountId &&
+        isValidId(data.ownerUid) &&
+        data.general is map &&
+        data.general.keys().hasAll(['fullName', 'nationalId', 'birthDate', 'city', 'email', 'phone']) &&
+        data.general.keys().hasOnly(['fullName', 'nationalId', 'birthDate', 'city', 'email', 'phone', 'availability', 'photoUrl']) &&
+        isOptStr(data.general, 'fullName', 160) &&
+        isOptStr(data.general, 'nationalId', 60) &&
+        isOptStr(data.general, 'birthDate', 32) &&
+        isOptStr(data.general, 'city', 120) &&
+        isOptStr(data.general, 'email', 200) &&
+        isOptStr(data.general, 'phone', 60) &&
+        isOptStr(data.general, 'availability', 120) &&
+        isOptStr(data.general, 'photoUrl', 65536) &&
+        isValidMapList(data.experiences, 25) &&
+        isValidMapList(data.education, 15) &&
+        isValidMapList(data.technicalSkills, 40) &&
+        isValidMapList(data.references, 15) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJobPosting(data, pathJobId) {
+      return data.keys().hasAll([
+          'id', 'title', 'companyName', 'department', 'city', 'country',
+          'modality', 'salaryRange', 'description', 'requirements', 'status',
+          'createdByRole', 'createdByAccountId', 'createdByUid', 'createdByEmail',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'companyName', 'department', 'city', 'country',
+          'modality', 'salaryRange', 'description', 'requirements', 'status',
+          'createdByRole', 'createdByAccountId', 'createdByUid', 'createdByEmail',
+          'approvedAt', 'approvedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == pathJobId &&
+        isReqStr(data, 'title', 1, 200) &&
+        isReqStr(data, 'companyName', 1, 200) &&
+        isReqStr(data, 'department', 1, 140) &&
+        isReqStr(data, 'city', 1, 120) &&
+        isReqStr(data, 'country', 1, 80) &&
+        data.modality in ['Presencial', 'Híbrido', 'Remoto'] &&
+        isReqStr(data, 'salaryRange', 1, 140) &&
+        isOptStr(data, 'description', 4000) &&
+        data.requirements is map &&
+        data.requirements.keys().hasAll(['minEducationLevel', 'minExperienceYears', 'requiredSkills']) &&
+        data.requirements.keys().hasOnly(['minEducationLevel', 'minExperienceYears', 'requiredSkills', 'additionalNotes']) &&
+        data.requirements.minEducationLevel in ['Estudios Universitarios', 'Bachiller', 'Secundaria', 'Primaria'] &&
+        (data.requirements.minExperienceYears is int || data.requirements.minExperienceYears is float) &&
+        data.requirements.minExperienceYears >= 0 &&
+        data.requirements.minExperienceYears <= 60 &&
+        isValidStringList(data.requirements.requiredSkills, 25, 100) &&
+        isOptStr(data.requirements, 'additionalNotes', 1000) &&
+        data.status in ['Publicada', 'Pendiente de Aprobación', 'Rechazada', 'Cerrada'] &&
+        data.createdByRole in ['master', 'company', 'candidate'] &&
+        isValidId(data.createdByAccountId) &&
+        isValidId(data.createdByUid) &&
+        isReqStr(data, 'createdByEmail', 3, 200) &&
+        isOptStr(data, 'approvedAt', 32) &&
+        isOptStr(data, 'approvedBy', 200) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJobApplication(data, pathAppId) {
+      return data.keys().hasAll([
+          'id', 'jobId', 'jobTitle', 'companyName', 'candidateAccountId',
+          'candidateUid', 'candidateName', 'candidateEmail', 'candidateCity',
+          'appliedAt', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'jobId', 'jobTitle', 'companyName', 'companyOwnerUid',
+          'candidateAccountId', 'candidateUid', 'candidateName', 'candidateEmail',
+          'candidateCity', 'appliedAt', 'status', 'matchPercentage',
+          'autoDecision', 'autoDecisionNote', 'evaluatedAt', 'rejectionEmail',
+          'followUpMessages', 'advanceNotifications', 'employmentApplicationForm',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == pathAppId &&
+        isValidId(data.jobId) &&
+        isReqStr(data, 'jobTitle', 1, 200) &&
+        isReqStr(data, 'companyName', 1, 200) &&
+        isOptStr(data, 'companyOwnerUid', 128) &&
+        isValidId(data.candidateAccountId) &&
+        isValidId(data.candidateUid) &&
+        isReqStr(data, 'candidateName', 1, 160) &&
+        isReqStr(data, 'candidateEmail', 3, 200) &&
+        isOptStr(data, 'candidateCity', 120) &&
+        isReqStr(data, 'appliedAt', 4, 32) &&
+        data.status in [
+          'Postulado', 'Filtro IA / Revisión', 'Evaluación Psicométrica',
+          'Entrevista', 'Oferta', 'Contratado', 'Descartado'
+        ] &&
+        isOptNum(data, 'matchPercentage', 0, 100) &&
+        (!( 'autoDecision' in data ) || data.autoDecision in ['Aprobado para Avanzar', 'Descartado Automáticamente']) &&
+        isOptStr(data, 'autoDecisionNote', 1000) &&
+        isOptStr(data, 'evaluatedAt', 40) &&
+        (!( 'rejectionEmail' in data ) || data.rejectionEmail is map) &&
+        isOptMapList(data, 'followUpMessages', 30) &&
+        isOptMapList(data, 'advanceNotifications', 30) &&
+        (!( 'employmentApplicationForm' in data ) || data.employmentApplicationForm is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCandidateNotification(data, pathNotifId) {
+      return data.keys().hasAll([
+          'id', 'candidateAccountId', 'candidateUid', 'type',
+          'title', 'message', 'read', 'channels', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'candidateAccountId', 'candidateUid', 'type',
+          'title', 'message', 'createdDateLabel', 'read', 'jobId',
+          'jobTitle', 'companyName', 'applicationId', 'previousStage',
+          'newStage', 'channels', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == pathNotifId &&
+        isValidId(data.candidateAccountId) &&
+        isValidId(data.candidateUid) &&
+        data.type in ['avance-proceso', 'nueva-vacante', 'descarte-proceso'] &&
+        isReqStr(data, 'title', 1, 260) &&
+        isReqStr(data, 'message', 1, 2000) &&
+        isOptStr(data, 'createdDateLabel', 40) &&
+        data.read is bool &&
+        isOptStr(data, 'jobId', 128) &&
+        isOptStr(data, 'jobTitle', 200) &&
+        isOptStr(data, 'companyName', 200) &&
+        isOptStr(data, 'applicationId', 128) &&
+        isOptStr(data, 'previousStage', 60) &&
+        isOptStr(data, 'newStage', 60) &&
+        data.channels is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================
+    // COLLECTION MATCH BLOCKS
+    // =========================================================
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isOwner(userId) && incoming().role == 'candidate') ||
+          (
+            isOwner(userId) &&
+            incoming().role == 'company' &&
+            exists(/databases/$(database)/documents/accounts/$(incoming().accountId)) &&
+            get(/databases/$(database)/documents/accounts/$(incoming().accountId)).data.email.lower() == request.auth.token.email.lower() &&
+            get(/databases/$(database)/documents/accounts/$(incoming().accountId)).data.role == 'company' &&
+            get(/databases/$(database)/documents/accounts/$(incoming().accountId)).data.status == 'Activo'
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().uid == existing().uid &&
+            incoming().role == existing().role &&
+            incoming().accountId == existing().accountId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'city', 'country', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminRecord(incoming(), uid) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdminRecord(incoming(), uid) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /accounts/{accountId} {
+      allow get: if isValidId(accountId) && (
+        isAdmin() ||
+        (isVerifiedUser() && (existing().ownerUid == request.auth.uid || existing().email.lower() == request.auth.token.email.lower()))
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && (existing().ownerUid == request.auth.uid || existing().email.lower() == request.auth.token.email.lower()));
+      allow create: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        isValidAccount(incoming(), accountId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (incoming().ownerUid == request.auth.uid && incoming().role == 'candidate' && incoming().status == 'Activo')
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        isValidAccount(incoming(), accountId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'organization', 'city', 'country', 'logoUrl', 'updatedAt'])
+          ) ||
+          (
+            existing().email.lower() == request.auth.token.email.lower() &&
+            existing().status == 'Activo' &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().role == existing().role &&
+            incoming().email == existing().email &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(accountId) && isAdmin();
+    }
+
+    match /demoLeads/{leadId} {
+      allow get: if isValidId(leadId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(leadId) &&
+        isValidDemoLead(incoming(), leadId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().status == 'Pendiente' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(leadId) &&
+        isAdmin() &&
+        isValidDemoLead(incoming(), leadId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(leadId) && isAdmin();
+    }
+
+    match /cvProfiles/{accountId} {
+      allow get: if isValidId(accountId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().ownerUid == request.auth.uid) ||
+        isCompanyUser()
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid) || isCompanyUser();
+      allow create: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        isValidCvProfile(incoming(), accountId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().ownerUid == request.auth.uid);
+      allow update: if isVerifiedUser() &&
+        isValidId(accountId) &&
+        isValidCvProfile(incoming(), accountId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['general', 'experiences', 'education', 'technicalSkills', 'references', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(accountId) && (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+    }
+
+    match /jobPostings/{jobId} {
+      allow get: if isValidId(jobId) && (
+        isAdmin() ||
+        (isSignedIn() && (existing().status == 'Publicada' || existing().createdByUid == request.auth.uid)) ||
+        isCompanyOwnerOfAccount(existing().createdByAccountId)
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && (existing().status == 'Publicada' || existing().createdByUid == request.auth.uid)) ||
+        isCompanyOwnerOfAccount(existing().createdByAccountId);
+      allow create: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isValidJobPosting(incoming(), jobId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isCompanyUser() &&
+            incoming().createdByUid == request.auth.uid &&
+            incoming().status == 'Pendiente de Aprobación'
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isValidJobPosting(incoming(), jobId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            (existing().createdByUid == request.auth.uid || isCompanyOwnerOfAccount(existing().createdByAccountId)) &&
+            isCompanyUser() &&
+            existing().status != 'Rechazada' &&
+            incoming().createdByUid == existing().createdByUid &&
+            incoming().createdByAccountId == existing().createdByAccountId &&
+            (
+              incoming().status == existing().status ||
+              (existing().status in ['Publicada', 'Cerrada'] && incoming().status in ['Publicada', 'Cerrada'])
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'companyName', 'department', 'city', 'country',
+              'modality', 'salaryRange', 'description', 'requirements',
+              'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(jobId) && isAdmin();
+    }
+
+    match /jobApplications/{applicationId} {
+      allow get: if isValidId(applicationId) && (
+        isAdmin() ||
+        (isSignedIn() && (existing().candidateUid == request.auth.uid || existing().companyOwnerUid == request.auth.uid)) ||
+        isCompanyUser()
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && (existing().candidateUid == request.auth.uid || existing().companyOwnerUid == request.auth.uid)) ||
+        isCompanyUser();
+      allow create: if isVerifiedUser() &&
+        isValidId(applicationId) &&
+        isValidJobApplication(incoming(), applicationId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/jobPostings/$(incoming().jobId)) &&
+        (
+          isAdmin() ||
+          (
+            incoming().candidateUid == request.auth.uid &&
+            incoming().status in ['Postulado', 'Filtro IA / Revisión', 'Descartado']
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(applicationId) &&
+        isValidJobApplication(incoming(), applicationId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isCompanyUser() &&
+            (existing().companyOwnerUid == request.auth.uid || isCompanyAuthorizedForJob(existing().jobId)) &&
+            existing().status != 'Descartado' &&
+            existing().status != 'Contratado' &&
+            incoming().candidateUid == existing().candidateUid &&
+            incoming().jobId == existing().jobId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'companyName', 'matchPercentage', 'autoDecision', 'autoDecisionNote',
+              'evaluatedAt', 'rejectionEmail', 'advanceNotifications', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().candidateUid == request.auth.uid &&
+            existing().status != 'Descartado' &&
+            incoming().status == existing().status &&
+            incoming().candidateUid == existing().candidateUid &&
+            incoming().jobId == existing().jobId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['followUpMessages', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(applicationId) && isAdmin();
+    }
+
+    match /candidateNotifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().candidateUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().candidateUid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidCandidateNotification(incoming(), notificationId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isCompanyUser() || incoming().candidateUid == request.auth.uid);
+      allow update: if isVerifiedUser() &&
+        isValidId(notificationId) &&
+        isValidCandidateNotification(incoming(), notificationId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().candidateUid == request.auth.uid &&
+            incoming().candidateUid == existing().candidateUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+  }
+}

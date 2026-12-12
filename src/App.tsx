@@ -1,0 +1,2085 @@
+import { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db, googleProvider, MASTER_ADMIN_EMAIL } from './firebase';
+import {
+  deleteAccountFromFirestore,
+  deleteJobPostingFromFirestore,
+  ensureUserAndAccountFromGoogleAuth,
+  loadPlatformDataFromFirestore,
+  saveAccountToFirestore,
+  saveCvProfileToFirestore,
+  saveDemoLeadToFirestore,
+  saveJobApplicationToFirestore,
+  saveJobPostingToFirestore,
+  saveNotificationToFirestore,
+} from './services/firestoreService';
+import { AuthPortalGate } from './components/AuthPortalGate';
+import { CandidateCvEditor } from './components/CandidateCvEditor';
+import { CompanyProfileEditor } from './components/CompanyProfileEditor';
+import { MasterAuthGate } from './components/MasterAuthGate';
+import { PublicLandingPage } from './components/PublicLandingPage';
+import { SidebarNav } from './components/SidebarNav';
+import { TopHeader } from './components/TopHeader';
+import { SocialBrandIcon } from './components/SocialBrandIcon';
+import { CORPORATE_CONTACT } from './data/contactInfo';
+import { AiEngineSection } from './components/sections/AiEngineSection';
+import { CandidateNotificationsSection } from './components/sections/CandidateNotificationsSection';
+import { CandidateSearchSection } from './components/sections/CandidateSearchSection';
+import { DatabaseErdSection } from './components/sections/DatabaseErdSection';
+import { DeliverablesSection } from './components/sections/DeliverablesSection';
+import { FinancialModelSection } from './components/sections/FinancialModelSection';
+import { MasterAccessSection } from './components/sections/MasterAccessSection';
+import { PlatformModulesSection } from './components/sections/PlatformModulesSection';
+import { RoadmapKpisSection } from './components/sections/RoadmapKpisSection';
+import { TechArchitectureSection } from './components/sections/TechArchitectureSection';
+import { UxUiDashboardsSection } from './components/sections/UxUiDashboardsSection';
+import {
+  evaluateCandidateEligibility,
+  MINIMUM_ADVANCE_PERCENTAGE,
+  VacanciesPortalSection,
+} from './components/sections/VacanciesPortalSection';
+import { ValuePropositionSection } from './components/sections/ValuePropositionSection';
+import {
+  createDefaultCandidateCv,
+  INITIAL_ACCOUNTS,
+  INITIAL_CANDIDATE_NOTIFICATIONS,
+  INITIAL_CV_PROFILES,
+  INITIAL_DEMO_LEADS,
+  INITIAL_JOB_APPLICATIONS,
+  INITIAL_JOB_POSTINGS,
+} from './data/accessSeed';
+import {
+  ApplicationStage,
+  AppViewMode,
+  CandidateCvData,
+  CandidateNotification,
+  DemoNotificationEmailRecord,
+  DemoRequestLead,
+  EmploymentApplicationFormData,
+  FollowUpEmailRecord,
+  JobApplication,
+  JobPosting,
+  ProvisionedAccount,
+  RejectionEmailRecord,
+  SectionId,
+} from './types/optimum';
+
+function addDaysIso(baseDateIso: string, days: number): string {
+  const base = new Date(`${baseDateIso}T12:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString().slice(0, 10);
+}
+
+const STORAGE_ACCOUNTS_KEY = 'optimum_talent_accounts_v1';
+const STORAGE_LEADS_KEY = 'optimum_talent_leads_v1';
+const STORAGE_CV_KEY = 'optimum_talent_cv_profiles_v1';
+const STORAGE_JOBS_KEY = 'optimum_talent_jobs_v1';
+const STORAGE_APPLICATIONS_KEY = 'optimum_talent_applications_v1';
+const STORAGE_NOTIFICATIONS_KEY = 'optimum_talent_notifications_v1';
+
+export default function App() {
+  const [viewMode, setViewMode] = useState<AppViewMode>(() => {
+    if (typeof window !== 'undefined' && window.location.hash === '#maestro') {
+      return 'login-master';
+    }
+    return 'landing';
+  });
+  const [loginGeneralRole, setLoginGeneralRole] = useState<'company' | 'candidate'>('company');
+  const [currentAccount, setCurrentAccount] = useState<ProvisionedAccount | null>(null);
+  const [activeSection, setActiveSection] = useState<SectionId>('accesos');
+  const [mobileOpen, setMobileOpen] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const syncedUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        syncedUidRef.current = null;
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const canSyncFirestore =
+    authReady && Boolean(firebaseUser) && Boolean(firebaseUser?.emailVerified);
+
+  const [accounts, setAccounts] = useState<ProvisionedAccount[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_ACCOUNTS_KEY);
+      if (!saved) return INITIAL_ACCOUNTS;
+      const parsed: ProvisionedAccount[] = JSON.parse(saved);
+      return parsed.map((acc) => {
+        if (acc.role === 'master' && acc.email.toLowerCase() === 'maestro@optimumtalent.hn') {
+          return { ...acc, email: 'optimuntalent@gmail.com' };
+        }
+        if (acc.createdBy === 'maestro@optimumtalent.hn') {
+          return { ...acc, createdBy: 'optimuntalent@gmail.com' };
+        }
+        return acc;
+      });
+    } catch {
+      return INITIAL_ACCOUNTS;
+    }
+  });
+
+  const [demoLeads, setDemoLeads] = useState<DemoRequestLead[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_LEADS_KEY);
+      return saved ? JSON.parse(saved) : INITIAL_DEMO_LEADS;
+    } catch {
+      return INITIAL_DEMO_LEADS;
+    }
+  });
+
+  const [cvProfiles, setCvProfiles] = useState<Record<string, CandidateCvData>>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_CV_KEY);
+      return saved ? JSON.parse(saved) : INITIAL_CV_PROFILES;
+    } catch {
+      return INITIAL_CV_PROFILES;
+    }
+  });
+
+  const [jobPostings, setJobPostings] = useState<JobPosting[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_JOBS_KEY);
+      return saved ? JSON.parse(saved) : INITIAL_JOB_POSTINGS;
+    } catch {
+      return INITIAL_JOB_POSTINGS;
+    }
+  });
+
+  const [jobApplications, setJobApplications] = useState<JobApplication[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_APPLICATIONS_KEY);
+      return saved ? JSON.parse(saved) : INITIAL_JOB_APPLICATIONS;
+    } catch {
+      return INITIAL_JOB_APPLICATIONS;
+    }
+  });
+
+  const [candidateNotifications, setCandidateNotifications] = useState<CandidateNotification[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_NOTIFICATIONS_KEY);
+      return saved ? JSON.parse(saved) : INITIAL_CANDIDATE_NOTIFICATIONS;
+    } catch {
+      return INITIAL_CANDIDATE_NOTIFICATIONS;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_ACCOUNTS_KEY, JSON.stringify(accounts));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [accounts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_LEADS_KEY, JSON.stringify(demoLeads));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [demoLeads]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_CV_KEY, JSON.stringify(cvProfiles));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [cvProfiles]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_JOBS_KEY, JSON.stringify(jobPostings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [jobPostings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_APPLICATIONS_KEY, JSON.stringify(jobApplications));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [jobApplications]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_NOTIFICATIONS_KEY, JSON.stringify(candidateNotifications));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [candidateNotifications]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (window.location.hash === '#maestro' && !currentAccount) {
+        setViewMode('login-master');
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [currentAccount]);
+
+  const handleOpenGeneralLogin = (preselectRole: 'company' | 'candidate' = 'company') => {
+    setLoginGeneralRole(preselectRole);
+    if (window.location.hash === '#maestro') {
+      history.replaceState(null, '', window.location.pathname);
+    }
+    setViewMode('login-general');
+  };
+
+  const handleOpenMasterLogin = () => {
+    window.location.hash = 'maestro';
+    setViewMode('login-master');
+  };
+
+  const syncWorkspaceFromFirestore = async (
+    user: User,
+    role: ProvisionedAccount['role'],
+    accountId: string
+  ) => {
+    if (!user.emailVerified) return;
+    const isMasterEmail =
+      (user.email || '').trim().toLowerCase() === MASTER_ADMIN_EMAIL.toLowerCase();
+
+    if (isMasterEmail && role === 'master') {
+      try {
+        const firstJobSnap = await getDoc(doc(db, 'jobPostings', 'JOB-101'));
+        if (!firstJobSnap.exists()) {
+          for (const acc of INITIAL_ACCOUNTS.slice(0, 6)) {
+            await saveAccountToFirestore(acc, user.uid);
+          }
+          for (const job of INITIAL_JOB_POSTINGS.slice(0, 6)) {
+            await saveJobPostingToFirestore(job, user.uid);
+          }
+        }
+      } catch {
+        // Ignore seed error if offline or partial
+      }
+    }
+
+    const loaded = await loadPlatformDataFromFirestore({
+      firebaseUser: user,
+      role,
+      accountId,
+    });
+
+    if (loaded.accounts.length > 0) {
+      setAccounts((prev) => {
+        const map = new Map(prev.map((a) => [a.id, a]));
+        for (const fsAcc of loaded.accounts) {
+          const existing = map.get(fsAcc.id);
+          map.set(fsAcc.id, {
+            ...fsAcc,
+            accessCode: existing?.accessCode || fsAcc.accessCode,
+          });
+        }
+        return Array.from(map.values());
+      });
+    }
+    if (loaded.demoLeads.length > 0) {
+      setDemoLeads((prev) => {
+        const map = new Map(prev.map((l) => [l.id, l]));
+        for (const fsLead of loaded.demoLeads) {
+          const existing = map.get(fsLead.id);
+          map.set(fsLead.id, { ...existing, ...fsLead });
+        }
+        return Array.from(map.values());
+      });
+    }
+    if (Object.keys(loaded.cvProfiles).length > 0) {
+      setCvProfiles((prev) => ({ ...prev, ...loaded.cvProfiles }));
+    }
+    if (loaded.jobPostings.length > 0) {
+      setJobPostings((prev) => {
+        const map = new Map(prev.map((j) => [j.id, j]));
+        for (const fsJob of loaded.jobPostings) {
+          map.set(fsJob.id, fsJob);
+        }
+        return Array.from(map.values());
+      });
+    }
+    if (loaded.jobApplications.length > 0) {
+      setJobApplications((prev) => {
+        const map = new Map(prev.map((a) => [a.id, a]));
+        for (const fsApp of loaded.jobApplications) {
+          map.set(fsApp.id, fsApp);
+        }
+        return Array.from(map.values());
+      });
+    }
+    if (loaded.candidateNotifications.length > 0) {
+      setCandidateNotifications((prev) => {
+        const map = new Map(prev.map((n) => [n.id, n]));
+        for (const fsNotif of loaded.candidateNotifications) {
+          map.set(fsNotif.id, fsNotif);
+        }
+        return Array.from(map.values());
+      });
+    }
+    syncedUidRef.current = `${user.uid}:${role}`;
+  };
+
+  const handleAuthenticated = (account: ProvisionedAccount) => {
+    setCurrentAccount(account);
+    setActiveSection(account.role === 'master' ? 'accesos' : 'ux-dashboards');
+    setViewMode('portal');
+  };
+
+  const handleGoogleAuthenticated = async (
+    user: User,
+    preferredRole: ProvisionedAccount['role']
+  ) => {
+    const { account } = await ensureUserAndAccountFromGoogleAuth({
+      firebaseUser: user,
+      preferredRole,
+      existingAccounts: accounts,
+    });
+    setAccounts((prev) => {
+      const exists = prev.some((a) => a.id === account.id);
+      return exists ? prev.map((a) => (a.id === account.id ? { ...a, ...account } : a)) : [account, ...prev];
+    });
+    setCurrentAccount(account);
+    setActiveSection(account.role === 'master' ? 'accesos' : 'ux-dashboards');
+    setViewMode('portal');
+    await syncWorkspaceFromFirestore(user, account.role, account.id);
+  };
+
+  const handleConnectGoogleAuthFromHeader = async () => {
+    if (!currentAccount) return;
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      await handleGoogleAuthenticated(cred.user, currentAccount.role);
+    } catch {
+      // User closed popup or cancelled
+    }
+  };
+
+  const handleLogout = () => {
+    const wasMaster = currentAccount?.role === 'master';
+    setCurrentAccount(null);
+    setViewMode(wasMaster ? 'login-master' : 'login-general');
+    if (firebaseUser) {
+      void signOut(auth).catch(() => {});
+    }
+  };
+
+  const handleCreateAccount = (
+    payload: Omit<ProvisionedAccount, 'id' | 'createdAt' | 'createdBy' | 'status'>
+  ) => {
+    const newAcc: ProvisionedAccount = {
+      ...payload,
+      id: `ACC-${payload.role.toUpperCase()}-${Math.floor(300 + Math.random() * 699)}`,
+      status: 'Activo',
+      createdBy: currentAccount?.email || 'optimuntalent@gmail.com',
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setAccounts((prev) => [newAcc, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveAccountToFirestore(newAcc, firebaseUser.uid);
+    }
+    return newAcc;
+  };
+
+  const handleRegisterCandidate = (payload: {
+    fullName: string;
+    email: string;
+    accessCode: string;
+    city: string;
+    country: string;
+    specialty?: string;
+  }): ProvisionedAccount => {
+    const newAcc: ProvisionedAccount = {
+      id: `ACC-CAND-${Math.floor(300 + Math.random() * 699)}`,
+      role: 'candidate',
+      fullName: payload.fullName.trim(),
+      organization: payload.specialty?.trim() || 'Perfil Profesional Verificado',
+      email: payload.email.trim(),
+      accessCode: payload.accessCode.trim(),
+      city: payload.city.trim() || 'Tegucigalpa',
+      country: payload.country,
+      status: 'Activo',
+      createdBy: 'Auto-registro Candidato',
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setAccounts((prev) => [newAcc, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveAccountToFirestore(newAcc, firebaseUser.uid);
+    }
+    return newAcc;
+  };
+
+  const handleUpdateAccount = (
+    accountId: string,
+    updates: Partial<ProvisionedAccount>
+  ) => {
+    const target = accounts.find((a) => a.id === accountId);
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === accountId ? { ...a, ...updates } : a))
+    );
+    if (canSyncFirestore && firebaseUser && target) {
+      void saveAccountToFirestore({ ...target, ...updates }, firebaseUser.uid);
+    }
+  };
+
+  const handleDeleteAccount = (accountId: string) => {
+    setAccounts((prev) =>
+      prev.filter((a) => !(a.id === accountId && a.role !== 'master'))
+    );
+    setCvProfiles((prev) => {
+      if (!prev[accountId]) return prev;
+      const copy = { ...prev };
+      delete copy[accountId];
+      return copy;
+    });
+    if (canSyncFirestore && firebaseUser) {
+      void deleteAccountFromFirestore(accountId);
+    }
+  };
+
+  const handleSaveCandidateCv = (updatedCv: CandidateCvData) => {
+    if (!currentAccount) return;
+    setCvProfiles((prev) => ({
+      ...prev,
+      [currentAccount.id]: updatedCv,
+    }));
+
+    const nextName = updatedCv.general.fullName.trim() || currentAccount.fullName;
+    const nextCity = updatedCv.general.city.trim() || currentAccount.city;
+    const nextEmailCandidate = updatedCv.general.email.trim();
+    const emailConflict = accounts.some(
+      (a) =>
+        a.id !== currentAccount.id &&
+        a.email.toLowerCase() === nextEmailCandidate.toLowerCase()
+    );
+    const nextEmail =
+      nextEmailCandidate.includes('@') && !emailConflict
+        ? nextEmailCandidate
+        : currentAccount.email;
+
+    const updatedAccount: ProvisionedAccount = {
+      ...currentAccount,
+      fullName: nextName,
+      city: nextCity,
+      email: nextEmail,
+    };
+    setCurrentAccount(updatedAccount);
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === currentAccount.id ? updatedAccount : a))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveCvProfileToFirestore(currentAccount.id, firebaseUser.uid, updatedCv);
+      void saveAccountToFirestore(updatedAccount, firebaseUser.uid);
+    }
+  };
+
+  const handleUpdateCompanyProfile = (updates: {
+    fullName: string;
+    organization: string;
+    city: string;
+    country: string;
+    logoUrl?: string;
+    newAccessCode?: string;
+  }) => {
+    if (!currentAccount || currentAccount.role !== 'company') return;
+    const prevOrg = currentAccount.organization;
+    const updatedAccount: ProvisionedAccount = {
+      ...currentAccount,
+      fullName: updates.fullName,
+      organization: updates.organization,
+      city: updates.city,
+      country: updates.country,
+      logoUrl: updates.logoUrl,
+      accessCode: updates.newAccessCode ? updates.newAccessCode : currentAccount.accessCode,
+    };
+    setCurrentAccount(updatedAccount);
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === currentAccount.id ? updatedAccount : a))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveAccountToFirestore(updatedAccount, firebaseUser.uid);
+    }
+
+    if (prevOrg.toLowerCase() !== updates.organization.toLowerCase()) {
+      setJobPostings((prev) =>
+        prev.map((j) =>
+          j.createdByAccountId === currentAccount.id ||
+          j.companyName.toLowerCase() === prevOrg.toLowerCase()
+            ? { ...j, companyName: updates.organization }
+            : j
+        )
+      );
+      setJobApplications((prev) =>
+        prev.map((app) =>
+          app.companyName.toLowerCase() === prevOrg.toLowerCase()
+            ? { ...app, companyName: updates.organization }
+            : app
+        )
+      );
+    }
+  };
+
+  const handleToggleAccountStatus = (accountId: string) => {
+    const target = accounts.find((a) => a.id === accountId);
+    setAccounts((prev) =>
+      prev.map((a) =>
+        a.id === accountId
+          ? { ...a, status: a.status === 'Activo' ? 'Suspendido' : 'Activo' }
+          : a
+      )
+    );
+    if (canSyncFirestore && firebaseUser && target) {
+      void saveAccountToFirestore(
+        { ...target, status: target.status === 'Activo' ? 'Suspendido' : 'Activo' },
+        firebaseUser.uid
+      );
+    }
+  };
+
+  const handleSubmitDemoLead = async (
+    lead: Omit<DemoRequestLead, 'id' | 'status' | 'submittedAt'>
+  ): Promise<DemoRequestLead> => {
+    const masterAcc = accounts.find((a) => a.role === 'master');
+    const associatedMasterEmail = masterAcc?.email || 'optimuntalent@gmail.com';
+    const submittedAt = new Date().toISOString().slice(0, 10);
+    let emailRecord: DemoNotificationEmailRecord;
+
+    try {
+      const response = await fetch('/api/demos/request-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contactName: lead.contactName,
+          companyName: lead.companyName,
+          email: lead.email,
+          whatsapp: lead.whatsapp,
+          country: lead.country,
+          planInterest: lead.planInterest,
+          source:
+            lead.source === 'Portal Empresas'
+              ? 'Portal General — Solicitud Empresarial'
+              : 'Botón Solicitar Demostración (Landing Page)',
+          associatedMasterEmail,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data?.emailRecord) {
+        throw new Error(data?.error || 'Error al enviar correo de solicitud');
+      }
+      emailRecord = data.emailRecord as DemoNotificationEmailRecord;
+    } catch {
+      emailRecord = {
+        id: `DEMO-REQ-${Date.now()}`,
+        toEmail: associatedMasterEmail,
+        ccEmail: lead.email,
+        subject: `Nueva Solicitud de Demostración (5 días): ${lead.companyName} — ${lead.contactName}`,
+        body:
+          `Se registró la solicitud de ${lead.contactName} (${lead.companyName}) en la plataforma.\n` +
+          `Correo: ${lead.email} · WhatsApp: ${lead.whatsapp} · País: ${lead.country} · Interés: ${lead.planInterest}`,
+        sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+        type: 'solicitud-demo',
+      };
+    }
+
+    const newLead: DemoRequestLead = {
+      ...lead,
+      id: `LEAD-${Math.floor(100 + Math.random() * 899)}`,
+      status: 'Pendiente',
+      submittedAt,
+      notificationEmail: emailRecord,
+    };
+    setDemoLeads((prev) => [newLead, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveDemoLeadToFirestore(newLead, firebaseUser.uid);
+    }
+    return newLead;
+  };
+
+  const handleCreateCompanyDemo5Days = async (payload: {
+    fullName: string;
+    organization: string;
+    email: string;
+    accessCode: string;
+    city: string;
+    country: string;
+    planTier: 'Básico' | 'Profesional' | 'Enterprise';
+  }): Promise<{ account: ProvisionedAccount; emailRecord: DemoNotificationEmailRecord }> => {
+    const today = new Date().toISOString().slice(0, 10);
+    const expiresAt = addDaysIso(today, 5);
+    const masterEmail = currentAccount?.email || 'optimuntalent@gmail.com';
+    let emailRecord: DemoNotificationEmailRecord;
+
+    try {
+      const response = await fetch('/api/demos/activate-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contactName: payload.fullName,
+          companyName: payload.organization,
+          clientEmail: payload.email,
+          accessCode: payload.accessCode,
+          planTier: `Plan ${payload.planTier}`,
+          demoStartedAt: today,
+          demoExpiresAt: expiresAt,
+          associatedMasterEmail: masterEmail,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data?.emailRecord) {
+        throw new Error(data?.error || 'Error enviando correo de demo 5 días');
+      }
+      emailRecord = data.emailRecord as DemoNotificationEmailRecord;
+    } catch {
+      emailRecord = {
+        id: `DEMO-ACT-${Date.now()}`,
+        toEmail: payload.email,
+        ccEmail: masterEmail,
+        subject: `Acceso Habilitado: Demostración de 5 días Optimum Talent ATS+ (${payload.organization})`,
+        body:
+          `Estimado/a ${payload.fullName} (${payload.organization}),\n\n` +
+          `Tu cuenta demo de 5 días está activa del ${today} al ${expiresAt}.\n` +
+          `Correo: ${payload.email} | Clave: ${payload.accessCode}`,
+        sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+        type: 'activacion-demo-5d',
+      };
+    }
+
+    const demoAcc: ProvisionedAccount = {
+      id: `ACC-DEMO-${Math.floor(300 + Math.random() * 699)}`,
+      role: 'company',
+      fullName: payload.fullName.trim(),
+      organization: payload.organization.trim(),
+      email: payload.email.trim(),
+      accessCode: payload.accessCode.trim(),
+      city: payload.city.trim() || 'San Pedro Sula',
+      country: payload.country,
+      planTier: payload.planTier,
+      status: 'Activo',
+      createdBy: masterEmail,
+      createdAt: today,
+      isDemo: true,
+      demoDurationDays: 5,
+      demoStartedAt: today,
+      demoExpiresAt: expiresAt,
+      demoEmailRecord: emailRecord,
+    };
+    setAccounts((prev) => [demoAcc, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveAccountToFirestore(demoAcc, firebaseUser.uid);
+    }
+    return { account: demoAcc, emailRecord };
+  };
+
+  const handleConvertLeadToDemo5Days = async (
+    lead: DemoRequestLead
+  ): Promise<{ account: ProvisionedAccount; emailRecord: DemoNotificationEmailRecord }> => {
+    const tierMap: Record<DemoRequestLead['planInterest'], 'Básico' | 'Profesional' | 'Enterprise'> = {
+      'Plan Básico': 'Básico',
+      'Plan Profesional': 'Profesional',
+      'Plan Enterprise': 'Enterprise',
+    };
+    const existing = accounts.find(
+      (a) => a.email.toLowerCase() === lead.email.toLowerCase()
+    );
+    const today = new Date().toISOString().slice(0, 10);
+    const expiresAt = addDaysIso(today, 5);
+
+    if (existing) {
+      const updatedExisting: ProvisionedAccount = {
+        ...existing,
+        status: 'Activo',
+        isDemo: true,
+        demoDurationDays: 5,
+        demoStartedAt: today,
+        demoExpiresAt: expiresAt,
+      };
+      setAccounts((prev) => prev.map((a) => (a.id === existing.id ? updatedExisting : a)));
+      const updatedLead: DemoRequestLead = {
+        ...lead,
+        status: 'Demo 5 Días Activa',
+        linkedAccountId: existing.id,
+        demoExpiresAt: expiresAt,
+      };
+      setDemoLeads((prev) =>
+        prev.map((l) => (l.id === lead.id ? updatedLead : l))
+      );
+      if (canSyncFirestore && firebaseUser) {
+        void saveAccountToFirestore(updatedExisting, firebaseUser.uid);
+        void saveDemoLeadToFirestore(updatedLead, firebaseUser.uid);
+      }
+      const fallbackRec: DemoNotificationEmailRecord = existing.demoEmailRecord || {
+        id: `DEMO-ACT-${Date.now()}`,
+        toEmail: existing.email,
+        ccEmail: currentAccount?.email || 'optimuntalent@gmail.com',
+        subject: `Acceso Habilitado: Demostración de 5 días Optimum Talent ATS+ (${existing.organization})`,
+        body: `Demo de 5 días habilitada hasta ${expiresAt}. Correo: ${existing.email} | Clave: ${existing.accessCode}`,
+        sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+        type: 'activacion-demo-5d',
+      };
+      return { account: updatedExisting, emailRecord: fallbackRec };
+    }
+
+    const result = await handleCreateCompanyDemo5Days({
+      fullName: lead.contactName,
+      organization: lead.companyName,
+      email: lead.email,
+      accessCode: `DEMO5-${Math.floor(1000 + Math.random() * 8999)}`,
+      city: lead.country === 'Honduras' ? 'San Pedro Sula' : 'Ciudad Principal',
+      country: lead.country,
+      planTier: tierMap[lead.planInterest],
+    });
+
+    const updatedLead: DemoRequestLead = {
+      ...lead,
+      status: 'Demo 5 Días Activa',
+      linkedAccountId: result.account.id,
+      demoExpiresAt: result.account.demoExpiresAt,
+    };
+    setDemoLeads((prev) =>
+      prev.map((l) => (l.id === lead.id ? updatedLead : l))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveDemoLeadToFirestore(updatedLead, firebaseUser.uid);
+    }
+    return result;
+  };
+
+  const handleExtendCompanyDemo5Days = (accountId: string): string => {
+    const today = new Date().toISOString().slice(0, 10);
+    let newExpiry = addDaysIso(today, 5);
+    const targetAcc = accounts.find((a) => a.id === accountId);
+    let updatedAcc: ProvisionedAccount | undefined;
+    if (targetAcc) {
+      const base =
+        targetAcc.demoExpiresAt && targetAcc.demoExpiresAt > today
+          ? targetAcc.demoExpiresAt
+          : today;
+      newExpiry = addDaysIso(base, 5);
+      updatedAcc = {
+        ...targetAcc,
+        status: 'Activo',
+        isDemo: true,
+        demoDurationDays: (targetAcc.demoDurationDays || 5) + 5,
+        demoExpiresAt: newExpiry,
+      };
+    }
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === accountId && updatedAcc ? updatedAcc : a))
+    );
+    const linkedLeads = demoLeads.filter((l) => l.linkedAccountId === accountId);
+    setDemoLeads((prev) =>
+      prev.map((l) =>
+        l.linkedAccountId === accountId ? { ...l, demoExpiresAt: newExpiry } : l
+      )
+    );
+    if (canSyncFirestore && firebaseUser) {
+      if (updatedAcc) {
+        void saveAccountToFirestore(updatedAcc, firebaseUser.uid);
+      }
+      for (const l of linkedLeads) {
+        void saveDemoLeadToFirestore({ ...l, demoExpiresAt: newExpiry }, firebaseUser.uid);
+      }
+    }
+    return newExpiry;
+  };
+
+  const handleConvertDemoToFullPlan = (accountId: string) => {
+    const targetAcc = accounts.find((a) => a.id === accountId);
+    setAccounts((prev) =>
+      prev.map((a) =>
+        a.id === accountId
+          ? { ...a, isDemo: false, demoExpiresAt: undefined, status: 'Activo' }
+          : a
+      )
+    );
+    const linkedLeads = demoLeads.filter((l) => l.linkedAccountId === accountId);
+    setDemoLeads((prev) =>
+      prev.map((l) =>
+        l.linkedAccountId === accountId ? { ...l, status: 'Perfil Creado' } : l
+      )
+    );
+    if (canSyncFirestore && firebaseUser) {
+      if (targetAcc) {
+        void saveAccountToFirestore(
+          { ...targetAcc, isDemo: false, demoExpiresAt: undefined, status: 'Activo' },
+          firebaseUser.uid
+        );
+      }
+      for (const l of linkedLeads) {
+        void saveDemoLeadToFirestore({ ...l, status: 'Perfil Creado' }, firebaseUser.uid);
+      }
+    }
+  };
+
+  const handleConvertLeadToCompany = (lead: DemoRequestLead) => {
+    const tierMap: Record<DemoRequestLead['planInterest'], 'Básico' | 'Profesional' | 'Enterprise'> = {
+      'Plan Básico': 'Básico',
+      'Plan Profesional': 'Profesional',
+      'Plan Enterprise': 'Enterprise',
+    };
+    const existingAcc = accounts.find(
+      (a) => a.email.toLowerCase() === lead.email.toLowerCase()
+    );
+    if (!existingAcc) {
+      handleCreateAccount({
+        role: 'company',
+        fullName: lead.contactName,
+        organization: lead.companyName,
+        email: lead.email,
+        accessCode: `EMP-${Math.floor(1000 + Math.random() * 8999)}`,
+        city: lead.country === 'Honduras' ? 'Tegucigalpa' : 'Ciudad Principal',
+        country: lead.country,
+        planTier: tierMap[lead.planInterest],
+      });
+    } else {
+      const updatedExisting: ProvisionedAccount = {
+        ...existingAcc,
+        isDemo: false,
+        demoExpiresAt: undefined,
+        status: 'Activo',
+      };
+      setAccounts((prev) =>
+        prev.map((a) => (a.id === existingAcc.id ? updatedExisting : a))
+      );
+      if (canSyncFirestore && firebaseUser) {
+        void saveAccountToFirestore(updatedExisting, firebaseUser.uid);
+      }
+    }
+    setDemoLeads((prev) =>
+      prev.map((l) => (l.id === lead.id ? { ...l, status: 'Perfil Creado' } : l))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveDemoLeadToFirestore(
+        { ...lead, status: 'Perfil Creado' },
+        firebaseUser.uid
+      );
+    }
+  };
+
+  const notifyCandidatesOfPublishedJob = (job: JobPosting) => {
+    const activeCandidates = accounts.filter(
+      (a) => a.role === 'candidate' && a.status === 'Activo'
+    );
+    if (activeCandidates.length === 0) return;
+
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const createdAlerts: CandidateNotification[] = activeCandidates.map((cand) => {
+      const candPhone = cvProfiles[cand.id]?.general.phone?.trim() || 'WhatsApp registrado en perfil';
+      return {
+        id: `NOTIF-JOB-${job.id}-${cand.id}-${Date.now()}`,
+        candidateAccountId: cand.id,
+        type: 'nueva-vacante',
+        title: `Nueva plaza vacante publicada: ${job.title}`,
+        message: `${job.companyName} abrió la plaza "${job.title}" en ${job.city}, ${job.country} (${job.modality} · ${job.salaryRange}). Ya puedes evaluarte y postular desde tu perfil.`,
+        createdAt: sentAt,
+        read: false,
+        jobId: job.id,
+        jobTitle: job.title,
+        companyName: job.companyName,
+        channels: {
+          platform: true,
+          email: {
+            sent: true,
+            toEmail: cand.email,
+            subject: `Nueva oportunidad laboral disponible: ${job.title} — ${job.companyName}`,
+            body: `Hola ${cand.fullName},\n\nSe ha publicado una nueva plaza en Optimum Talent ATS+: "${job.title}" en ${job.companyName} (${job.city}, ${job.modality}).\n\nIngresa a tu sección de Notificaciones o Portal de Vacantes para revisar los requisitos y postularte.\n\nEquipo Optimum Talent ATS+`,
+            sentAt,
+          },
+          whatsapp: {
+            sent: true,
+            toPhone: candPhone,
+            message: `Hola ${cand.fullName} 👋, nueva plaza en *Optimum Talent ATS+*: *${job.title}* en *${job.companyName}* (${job.city}). Revisa si cumples con los requisitos y postúlate desde tu portal.`,
+            sentAt,
+          },
+        },
+      };
+    });
+
+    setCandidateNotifications((prev) => [...createdAlerts, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      for (const alert of createdAlerts) {
+        void saveNotificationToFirestore(alert, firebaseUser.uid);
+      }
+    }
+  };
+
+  const handleCreateJob = (
+    payload: Omit<
+      JobPosting,
+      'id' | 'createdAt' | 'status' | 'createdByRole' | 'createdByAccountId' | 'createdByEmail'
+    >
+  ): JobPosting => {
+    const isMasterCreator = currentAccount?.role === 'master';
+    const today = new Date().toISOString().slice(0, 10);
+    const newJob: JobPosting = {
+      ...payload,
+      id: `JOB-${Math.floor(200 + Math.random() * 799)}`,
+      status: isMasterCreator ? 'Publicada' : 'Pendiente de Aprobación',
+      createdByRole: currentAccount?.role || 'company',
+      createdByAccountId: currentAccount?.id || '',
+      createdByEmail: currentAccount?.email || '',
+      createdAt: today,
+      approvedAt: isMasterCreator ? today : undefined,
+      approvedBy: isMasterCreator ? currentAccount?.email : undefined,
+    };
+    setJobPostings((prev) => [newJob, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveJobPostingToFirestore(newJob, firebaseUser.uid);
+    }
+    if (newJob.status === 'Publicada') {
+      notifyCandidatesOfPublishedJob(newJob);
+    }
+    return newJob;
+  };
+
+  const handleUpdateJob = (jobId: string, updates: Partial<JobPosting>) => {
+    const target = jobPostings.find((j) => j.id === jobId);
+    setJobPostings((prev) =>
+      prev.map((j) => (j.id === jobId ? { ...j, ...updates } : j))
+    );
+    if (canSyncFirestore && firebaseUser && target) {
+      void saveJobPostingToFirestore({ ...target, ...updates }, firebaseUser.uid);
+    }
+  };
+
+  const handleApproveJob = (jobId: string) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const targetJob = jobPostings.find((j) => j.id === jobId);
+    const approvedJob: JobPosting | undefined = targetJob
+      ? {
+          ...targetJob,
+          status: 'Publicada',
+          approvedAt: today,
+          approvedBy: currentAccount?.email || 'optimuntalent@gmail.com',
+        }
+      : undefined;
+
+    setJobPostings((prev) =>
+      prev.map((j) => (j.id === jobId && approvedJob ? approvedJob : j))
+    );
+
+    if (canSyncFirestore && firebaseUser && approvedJob) {
+      void saveJobPostingToFirestore(approvedJob, firebaseUser.uid);
+    }
+
+    if (approvedJob) {
+      notifyCandidatesOfPublishedJob(approvedJob);
+    }
+  };
+
+  const handleRejectJob = (jobId: string) => {
+    const target = jobPostings.find((j) => j.id === jobId);
+    setJobPostings((prev) =>
+      prev.map((j) => (j.id === jobId ? { ...j, status: 'Rechazada' } : j))
+    );
+    if (canSyncFirestore && firebaseUser && target) {
+      void saveJobPostingToFirestore(
+        { ...target, status: 'Rechazada' },
+        firebaseUser.uid
+      );
+    }
+  };
+
+  const handleToggleCloseJob = (jobId: string) => {
+    const target = jobPostings.find((j) => j.id === jobId);
+    const nextStatus = target?.status === 'Publicada' ? 'Cerrada' : 'Publicada';
+    setJobPostings((prev) =>
+      prev.map((j) =>
+        j.id === jobId
+          ? { ...j, status: j.status === 'Publicada' ? 'Cerrada' : 'Publicada' }
+          : j
+      )
+    );
+    if (canSyncFirestore && firebaseUser && target) {
+      void saveJobPostingToFirestore(
+        { ...target, status: nextStatus },
+        firebaseUser.uid
+      );
+    }
+  };
+
+  const handleDeleteJob = (jobId: string) => {
+    setJobPostings((prev) => prev.filter((j) => j.id !== jobId));
+    setJobApplications((prev) => prev.filter((a) => a.jobId !== jobId));
+    if (canSyncFirestore && firebaseUser) {
+      void deleteJobPostingFromFirestore(jobId);
+    }
+  };
+
+  const resolveCandidateCv = (
+    accountId: string,
+    fallbackName: string,
+    fallbackEmail: string,
+    fallbackCity: string
+  ): CandidateCvData => {
+    if (cvProfiles[accountId]) return cvProfiles[accountId];
+    const matchedAcc = accounts.find((a) => a.id === accountId);
+    if (matchedAcc) return createDefaultCandidateCv(matchedAcc);
+    return createDefaultCandidateCv({
+      id: accountId,
+      role: 'candidate',
+      fullName: fallbackName,
+      organization: 'Candidato Independiente',
+      email: fallbackEmail,
+      accessCode: '',
+      city: fallbackCity,
+      country: 'Honduras',
+      planTier: 'Básico',
+      status: 'Activo',
+      createdAt: new Date().toISOString().slice(0, 10),
+      createdBy: 'portal',
+    });
+  };
+
+  const sendProgrammedRejectionEmail = async (
+    target: {
+      candidateName: string;
+      candidateEmail: string;
+      jobTitle: string;
+      companyName: string;
+    },
+    sentBy: string,
+    options?: { matchPercentage?: number; autoRejected?: boolean }
+  ): Promise<RejectionEmailRecord> => {
+    try {
+      const response = await fetch('/api/applications/rejection-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateName: target.candidateName,
+          candidateEmail: target.candidateEmail,
+          jobTitle: target.jobTitle,
+          companyName: target.companyName,
+          sentBy,
+          matchPercentage: options?.matchPercentage,
+          autoRejected: options?.autoRejected,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data?.emailRecord) {
+        throw new Error(data?.error || 'Error enviando notificación');
+      }
+      return data.emailRecord as RejectionEmailRecord;
+    } catch {
+      const scoreReason =
+        options?.autoRejected && typeof options?.matchPercentage === 'number'
+          ? `\nNuestra evaluación automática de requisitos determinó un cumplimiento del ${options.matchPercentage}% respecto al perfil solicitado (el mínimo requerido por la plataforma para avanzar de etapa es 70%).\n`
+          : '\n';
+
+      return {
+        toEmail: target.candidateEmail,
+        toName: target.candidateName,
+        subject: `Agradecimiento y actualización sobre tu postulación: ${target.jobTitle} — ${target.companyName}`,
+        body:
+          `Estimado/a ${target.candidateName},\n\n` +
+          `Te agradecemos sinceramente por haber participado en el proceso de selección para la plaza de "${target.jobTitle}" en ${target.companyName}.` +
+          scoreReason +
+          `\nEn esta ocasión no quedaste seleccionado/a para dicha vacante, pero te invitamos cordialmente a fortalecer tu perfil y seguir aplicando a nuestras próximas plazas vacantes en Optimum Talent ATS+.\n\n` +
+          `Atentamente,\nEquipo de Atracción de Talento · ${target.companyName}`,
+        sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+        sentBy: options?.autoRejected
+          ? 'Evaluador Automático Optimum Talent (Regla 70%)'
+          : sentBy,
+      };
+    }
+  };
+
+  const dispatchAdvanceNotification = async (params: {
+    application: JobApplication;
+    previousStage: ApplicationStage;
+    newStage: ApplicationStage;
+    matchPercentage?: number;
+  }) => {
+    const { application, previousStage, newStage, matchPercentage } = params;
+    const candPhone =
+      cvProfiles[application.candidateAccountId]?.general.phone?.trim() ||
+      'WhatsApp registrado en perfil';
+
+    let title = `¡Avanzaste a "${newStage}" en ${application.jobTitle}!`;
+    let message = `Felicidades ${application.candidateName}, tu postulación para "${application.jobTitle}" en ${application.companyName} avanzó de "${previousStage}" a la etapa "${newStage}".`;
+    let sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    let channels: CandidateNotification['channels'];
+
+    try {
+      const response = await fetch('/api/applications/advance-notification', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateName: application.candidateName,
+          candidateEmail: application.candidateEmail,
+          candidatePhone: candPhone,
+          jobTitle: application.jobTitle,
+          companyName: application.companyName,
+          previousStage,
+          newStage,
+          matchPercentage,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data?.dispatch) {
+        throw new Error(data?.error || 'Error enviando notificación de avance');
+      }
+      title = data.dispatch.title;
+      message = data.dispatch.message;
+      sentAt = data.dispatch.sentAt;
+      channels = data.dispatch.channels;
+    } catch {
+      const matchText =
+        typeof matchPercentage === 'number'
+          ? ` (cumplimiento de requisitos: ${matchPercentage}%)`
+          : '';
+      channels = {
+        platform: true,
+        email: {
+          sent: true,
+          toEmail: application.candidateEmail,
+          subject: `¡Avance en tu proceso de selección (${newStage}): ${application.jobTitle} — ${application.companyName}!`,
+          body:
+            `Estimado/a ${application.candidateName},\n\n` +
+            `Nos complace informarte que has avanzado en el proceso de selección para "${application.jobTitle}" en ${application.companyName}${matchText}.\n\n` +
+            `• Etapa anterior: ${previousStage}\n` +
+            `• Nueva etapa actual: ${newStage}\n\n` +
+            `Atentamente,\nEquipo de Atracción de Talento · ${application.companyName}`,
+          sentAt,
+        },
+        whatsapp: {
+          sent: true,
+          toPhone: candPhone,
+          message: `Hola ${application.candidateName} 👋, desde *Optimum Talent ATS+* (${application.companyName}) te confirmamos que tu postulación a *${application.jobTitle}* avanzó a la etapa *${newStage}*${matchText}.`,
+          sentAt,
+        },
+      };
+    }
+
+    const newNotif: CandidateNotification = {
+      id: `NOTIF-ADV-${Date.now()}-${Math.floor(10 + Math.random() * 89)}`,
+      candidateAccountId: application.candidateAccountId,
+      type: 'avance-proceso',
+      title,
+      message,
+      createdAt: sentAt,
+      read: false,
+      jobId: application.jobId,
+      jobTitle: application.jobTitle,
+      companyName: application.companyName,
+      applicationId: application.id,
+      previousStage,
+      newStage,
+      channels,
+    };
+
+    setCandidateNotifications((prev) => [newNotif, ...prev]);
+
+    const updatedAppWithNotif: JobApplication = {
+      ...application,
+      advanceNotifications: [
+        {
+          id: newNotif.id,
+          stage: newStage,
+          sentAt,
+          emailTo: channels.email.toEmail,
+          whatsappTo: channels.whatsapp.toPhone,
+          message: channels.whatsapp.message,
+        },
+        ...(application.advanceNotifications || []),
+      ],
+    };
+
+    setJobApplications((prev) =>
+      prev.map((app) => (app.id === application.id ? updatedAppWithNotif : app))
+    );
+
+    if (canSyncFirestore && firebaseUser) {
+      void saveNotificationToFirestore(newNotif, firebaseUser.uid);
+      try {
+        const jobSnap = await getDoc(doc(db, 'jobPostings', application.jobId));
+        if (jobSnap.exists()) {
+          void saveJobApplicationToFirestore(updatedAppWithNotif, firebaseUser.uid);
+        }
+      } catch {
+        // Ignore if job only exists in local seed
+      }
+    }
+  };
+
+  const handleApplyToJob = async (
+    job: JobPosting,
+    employmentForm?: EmploymentApplicationFormData
+  ): Promise<JobApplication | null> => {
+    if (!currentAccount || currentAccount.role !== 'candidate') return null;
+    const already = jobApplications.some(
+      (a) => a.jobId === job.id && a.candidateAccountId === currentAccount.id
+    );
+    if (already) return null;
+
+    const candCv = cvProfiles[currentAccount.id] || createDefaultCandidateCv(currentAccount);
+    const evalResult = evaluateCandidateEligibility(candCv, job);
+    const evaluatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const meetsMinimum = evalResult.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+
+    if (meetsMinimum) {
+      const approvedApp: JobApplication = {
+        id: `APP-${Math.floor(1000 + Math.random() * 8999)}`,
+        jobId: job.id,
+        jobTitle: job.title,
+        companyName: job.companyName,
+        candidateAccountId: currentAccount.id,
+        candidateName: employmentForm?.fullName?.trim() || currentAccount.fullName,
+        candidateEmail: currentAccount.email,
+        candidateCity: currentAccount.city,
+        appliedAt: new Date().toISOString().slice(0, 10),
+        status: 'Filtro IA / Revisión',
+        matchPercentage: evalResult.matchPercentage,
+        autoDecision: 'Aprobado para Avanzar',
+        autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (mínimo ${MINIMUM_ADVANCE_PERCENTAGE}%). La plataforma aprobó automáticamente el avance a Filtro IA / Revisión.`,
+        evaluatedAt,
+        employmentApplicationForm: employmentForm,
+      };
+      setJobApplications((prev) => [approvedApp, ...prev]);
+      if (canSyncFirestore && firebaseUser) {
+        try {
+          const jobSnap = await getDoc(doc(db, 'jobPostings', job.id));
+          if (jobSnap.exists()) {
+            await saveJobApplicationToFirestore(
+              approvedApp,
+              firebaseUser.uid,
+              typeof jobSnap.data().createdByUid === 'string'
+                ? jobSnap.data().createdByUid
+                : undefined
+            );
+          }
+        } catch {
+          // Ignore if job not yet synced to Firestore
+        }
+      }
+      void dispatchAdvanceNotification({
+        application: approvedApp,
+        previousStage: 'Postulado',
+        newStage: 'Filtro IA / Revisión',
+        matchPercentage: evalResult.matchPercentage,
+      });
+      return approvedApp;
+    }
+
+    const emailRecord = await sendProgrammedRejectionEmail(
+      {
+        candidateName: employmentForm?.fullName?.trim() || currentAccount.fullName,
+        candidateEmail: currentAccount.email,
+        jobTitle: job.title,
+        companyName: job.companyName,
+      },
+      'Evaluador Automático Optimum Talent (Regla 70%)',
+      { matchPercentage: evalResult.matchPercentage, autoRejected: true }
+    );
+
+    const rejectedApp: JobApplication = {
+      id: `APP-${Math.floor(1000 + Math.random() * 8999)}`,
+      jobId: job.id,
+      jobTitle: job.title,
+      companyName: job.companyName,
+      candidateAccountId: currentAccount.id,
+      candidateName: employmentForm?.fullName?.trim() || currentAccount.fullName,
+      candidateEmail: currentAccount.email,
+      candidateCity: currentAccount.city,
+      appliedAt: new Date().toISOString().slice(0, 10),
+      status: 'Descartado',
+      matchPercentage: evalResult.matchPercentage,
+      autoDecision: 'Descartado Automáticamente',
+      autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo requerido del ${MINIMUM_ADVANCE_PERCENTAGE}%). Descartado automáticamente con correo programado enviado.`,
+      evaluatedAt,
+      rejectionEmail: emailRecord,
+      employmentApplicationForm: employmentForm,
+    };
+    setJobApplications((prev) => [rejectedApp, ...prev]);
+    const candPhone = candCv.general.phone?.trim() || 'WhatsApp registrado en perfil';
+    const discardNotif: CandidateNotification = {
+      id: `NOTIF-DISC-${Date.now()}`,
+      candidateAccountId: currentAccount.id,
+      type: 'descarte-proceso',
+      title: `Actualización de tu postulación: ${job.title}`,
+      message: `Obtuviste ${evalResult.matchPercentage}% de cumplimiento (mínimo ${MINIMUM_ADVANCE_PERCENTAGE}%). Se envió el correo de agradecimiento a ${emailRecord.toEmail}.`,
+      createdAt: evaluatedAt,
+      read: false,
+      jobId: job.id,
+      jobTitle: job.title,
+      companyName: job.companyName,
+      applicationId: rejectedApp.id,
+      channels: {
+        platform: true,
+        email: {
+          sent: true,
+          toEmail: emailRecord.toEmail,
+          subject: emailRecord.subject,
+          body: emailRecord.body,
+          sentAt: emailRecord.sentAt,
+        },
+        whatsapp: {
+          sent: false,
+          toPhone: candPhone,
+          message: '',
+          sentAt: evaluatedAt,
+        },
+      },
+    };
+    setCandidateNotifications((prev) => [discardNotif, ...prev]);
+    if (canSyncFirestore && firebaseUser) {
+      void saveNotificationToFirestore(discardNotif, firebaseUser.uid);
+      try {
+        const jobSnap = await getDoc(doc(db, 'jobPostings', job.id));
+        if (jobSnap.exists()) {
+          await saveJobApplicationToFirestore(rejectedApp, firebaseUser.uid);
+        }
+      } catch {
+        // Ignore if job not yet synced to Firestore
+      }
+    }
+    return rejectedApp;
+  };
+
+  const STAGE_ORDER: ApplicationStage[] = [
+    'Postulado',
+    'Filtro IA / Revisión',
+    'Evaluación Psicométrica',
+    'Entrevista',
+    'Oferta',
+    'Contratado',
+  ];
+
+  const handleAdvanceApplicationStage = (applicationId: string): ApplicationStage | null => {
+    const targetApp = jobApplications.find((a) => a.id === applicationId);
+    if (!targetApp || targetApp.status === 'Descartado') return null;
+
+    const idx = STAGE_ORDER.indexOf(targetApp.status);
+    if (idx === -1 || idx >= STAGE_ORDER.length - 1) return null;
+
+    const previousStage = targetApp.status;
+    const nextStage = STAGE_ORDER[idx + 1];
+
+    const updatedApp: JobApplication = { ...targetApp, status: nextStage };
+    setJobApplications((prev) =>
+      prev.map((app) => (app.id === applicationId ? updatedApp : app))
+    );
+
+    if (canSyncFirestore && firebaseUser) {
+      void saveJobApplicationToFirestore(updatedApp, firebaseUser.uid);
+    }
+
+    void dispatchAdvanceNotification({
+      application: updatedApp,
+      previousStage,
+      newStage: nextStage,
+      matchPercentage: targetApp.matchPercentage,
+    });
+
+    return nextStage;
+  };
+
+  const handleDiscardApplication = async (
+    application: JobApplication
+  ): Promise<RejectionEmailRecord> => {
+    const sentBy = currentAccount?.email || 'optimuntalent@gmail.com';
+    const emailRecord = await sendProgrammedRejectionEmail(
+      {
+        candidateName: application.candidateName,
+        candidateEmail: application.candidateEmail,
+        jobTitle: application.jobTitle,
+        companyName: application.companyName,
+      },
+      sentBy,
+      typeof application.matchPercentage === 'number'
+        ? {
+            matchPercentage: application.matchPercentage,
+            autoRejected: application.matchPercentage < MINIMUM_ADVANCE_PERCENTAGE,
+          }
+        : undefined
+    );
+
+    const discardedApp: JobApplication = {
+      ...application,
+      status: 'Descartado',
+      rejectionEmail: emailRecord,
+    };
+    setJobApplications((prev) =>
+      prev.map((app) => (app.id === application.id ? discardedApp : app))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveJobApplicationToFirestore(discardedApp, firebaseUser.uid);
+    }
+    return emailRecord;
+  };
+
+  const handleAutoEvaluateSingleApplication = async (
+    application: JobApplication,
+    job: JobPosting
+  ): Promise<JobApplication> => {
+    const candCv = resolveCandidateCv(
+      application.candidateAccountId,
+      application.candidateName,
+      application.candidateEmail,
+      application.candidateCity
+    );
+    const evalResult = evaluateCandidateEligibility(candCv, job);
+    const evaluatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const meetsMinimum = evalResult.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+
+    if (meetsMinimum) {
+      const previousStage = application.status;
+      const nextStatus: ApplicationStage =
+        application.status === 'Postulado' || application.status === 'Descartado'
+          ? 'Filtro IA / Revisión'
+          : application.status;
+      const updatedApp: JobApplication = {
+        ...application,
+        status: nextStatus,
+        matchPercentage: evalResult.matchPercentage,
+        autoDecision: 'Aprobado para Avanzar',
+        autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (≥ ${MINIMUM_ADVANCE_PERCENTAGE}%). Plataforma aprobó el avance en etapa ${nextStatus}.`,
+        evaluatedAt,
+      };
+      setJobApplications((prev) =>
+        prev.map((a) => (a.id === application.id ? updatedApp : a))
+      );
+      if (canSyncFirestore && firebaseUser) {
+        void saveJobApplicationToFirestore(updatedApp, firebaseUser.uid);
+      }
+      if (previousStage !== nextStatus) {
+        void dispatchAdvanceNotification({
+          application: updatedApp,
+          previousStage,
+          newStage: nextStatus,
+          matchPercentage: evalResult.matchPercentage,
+        });
+      }
+      return updatedApp;
+    }
+
+    const emailRecord = await sendProgrammedRejectionEmail(
+      {
+        candidateName: application.candidateName,
+        candidateEmail: application.candidateEmail,
+        jobTitle: job.title,
+        companyName: job.companyName,
+      },
+      'Evaluador Automático Optimum Talent (Regla 70%)',
+      { matchPercentage: evalResult.matchPercentage, autoRejected: true }
+    );
+
+    const discardedApp: JobApplication = {
+      ...application,
+      status: 'Descartado',
+      matchPercentage: evalResult.matchPercentage,
+      autoDecision: 'Descartado Automáticamente',
+      autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo del ${MINIMUM_ADVANCE_PERCENTAGE}%). Descartado automáticamente con envío de correo programado.`,
+      evaluatedAt,
+      rejectionEmail: emailRecord,
+    };
+    setJobApplications((prev) =>
+      prev.map((a) => (a.id === application.id ? discardedApp : a))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveJobApplicationToFirestore(discardedApp, firebaseUser.uid);
+    }
+    return discardedApp;
+  };
+
+  const handleAutoEvaluateJobApplicants = async (
+    job: JobPosting
+  ): Promise<{ approvedCount: number; discardedCount: number }> => {
+    const targetApps = jobApplications.filter(
+      (a) => a.jobId === job.id && a.status !== 'Descartado' && a.status !== 'Contratado'
+    );
+    const updatesMap = new Map<string, JobApplication>();
+    const advancedToNotify: Array<{
+      app: JobApplication;
+      previousStage: ApplicationStage;
+      newStage: ApplicationStage;
+      matchPercentage: number;
+    }> = [];
+    let approvedCount = 0;
+    let discardedCount = 0;
+    const evaluatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+
+    for (const app of targetApps) {
+      const candCv = resolveCandidateCv(
+        app.candidateAccountId,
+        app.candidateName,
+        app.candidateEmail,
+        app.candidateCity
+      );
+      const evalResult = evaluateCandidateEligibility(candCv, job);
+      const meetsMinimum = evalResult.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+
+      if (meetsMinimum) {
+        const previousStage = app.status;
+        const nextStatus: ApplicationStage =
+          app.status === 'Postulado' ? 'Filtro IA / Revisión' : app.status;
+        approvedCount += 1;
+        const updatedApp: JobApplication = {
+          ...app,
+          status: nextStatus,
+          matchPercentage: evalResult.matchPercentage,
+          autoDecision: 'Aprobado para Avanzar',
+          autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (≥ ${MINIMUM_ADVANCE_PERCENTAGE}%). Plataforma aprobó el avance a ${nextStatus}.`,
+          evaluatedAt,
+        };
+        updatesMap.set(app.id, updatedApp);
+        if (previousStage !== nextStatus) {
+          advancedToNotify.push({
+            app: updatedApp,
+            previousStage,
+            newStage: nextStatus,
+            matchPercentage: evalResult.matchPercentage,
+          });
+        }
+      } else {
+        const emailRecord = await sendProgrammedRejectionEmail(
+          {
+            candidateName: app.candidateName,
+            candidateEmail: app.candidateEmail,
+            jobTitle: job.title,
+            companyName: job.companyName,
+          },
+          'Evaluador Automático Optimum Talent (Regla 70%)',
+          { matchPercentage: evalResult.matchPercentage, autoRejected: true }
+        );
+        discardedCount += 1;
+        updatesMap.set(app.id, {
+          ...app,
+          status: 'Descartado',
+          matchPercentage: evalResult.matchPercentage,
+          autoDecision: 'Descartado Automáticamente',
+          autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo del ${MINIMUM_ADVANCE_PERCENTAGE}%). Descartado automáticamente con correo programado enviado.`,
+          evaluatedAt,
+          rejectionEmail: emailRecord,
+        });
+      }
+    }
+
+    if (updatesMap.size > 0) {
+      setJobApplications((prev) =>
+        prev.map((a) => updatesMap.get(a.id) || a)
+      );
+      if (canSyncFirestore && firebaseUser) {
+        for (const updated of updatesMap.values()) {
+          void saveJobApplicationToFirestore(updated, firebaseUser.uid);
+        }
+      }
+    }
+
+    for (const item of advancedToNotify) {
+      void dispatchAdvanceNotification({
+        application: item.app,
+        previousStage: item.previousStage,
+        newStage: item.newStage,
+        matchPercentage: item.matchPercentage,
+      });
+    }
+
+    return { approvedCount, discardedCount };
+  };
+
+  const handleSendCandidateFollowUp = async (
+    application: JobApplication
+  ): Promise<FollowUpEmailRecord> => {
+    const relatedJob = jobPostings.find((j) => j.id === application.jobId);
+    const matchingCompanyAcc = accounts.find(
+      (a) =>
+        a.role === 'company' &&
+        a.organization.toLowerCase() === application.companyName.toLowerCase()
+    );
+    const masterAcc = accounts.find((a) => a.role === 'master');
+
+    const publisherRole: 'master' | 'company' =
+      relatedJob?.createdByRole === 'master' ? 'master' : 'company';
+
+    const publisherEmail =
+      publisherRole === 'master'
+        ? relatedJob?.createdByEmail || masterAcc?.email || 'optimuntalent@gmail.com'
+        : relatedJob?.createdByEmail ||
+          matchingCompanyAcc?.email ||
+          masterAcc?.email ||
+          'optimuntalent@gmail.com';
+
+    let emailRecord: FollowUpEmailRecord;
+
+    try {
+      const response = await fetch('/api/applications/followup-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateName: application.candidateName,
+          candidateEmail: application.candidateEmail,
+          jobTitle: application.jobTitle,
+          companyName: application.companyName,
+          currentStage: application.status,
+          publisherRole,
+          publisherEmail,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data?.emailRecord) {
+        throw new Error(data?.error || 'Error enviando seguimiento');
+      }
+      emailRecord = data.emailRecord as FollowUpEmailRecord;
+    } catch {
+      const toName =
+        publisherRole === 'master'
+          ? 'Usuario Maestro · Optimum Talent ATS+'
+          : `Equipo de Selección · ${application.companyName}`;
+      emailRecord = {
+        id: `FUP-${Date.now()}`,
+        toEmail: publisherEmail,
+        toName,
+        recipientRole: publisherRole,
+        subject: `Seguimiento de postulación (${application.status}): ${application.jobTitle} — ${application.candidateName}`,
+        body:
+          `Estimado/a ${toName},\n\n` +
+          `Por este medio le saluda ${application.candidateName} (${application.candidateEmail}) para informarle que sigo muy pendiente del avance de mi proceso de selección para la plaza de "${application.jobTitle}" en ${application.companyName} (etapa actual: ${application.status}).\n\n` +
+          `Quedo completamente atento/a para responder a la brevedad si requieren información adicional o alguna solicitud complementaria.\n\n` +
+          `Atentamente,\n${application.candidateName}`,
+        sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
+        stageAtSend: application.status,
+      };
+    }
+
+    const updatedApp: JobApplication = {
+      ...application,
+      followUpMessages: [...(application.followUpMessages || []), emailRecord],
+    };
+    setJobApplications((prev) =>
+      prev.map((app) => (app.id === application.id ? updatedApp : app))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveJobApplicationToFirestore(updatedApp, firebaseUser.uid);
+    }
+    return emailRecord;
+  };
+
+  if (viewMode === 'landing') {
+    return (
+      <PublicLandingPage
+        onOpenGeneralLogin={handleOpenGeneralLogin}
+        onOpenMasterLogin={handleOpenMasterLogin}
+        onSubmitDemoLead={handleSubmitDemoLead}
+      />
+    );
+  }
+
+  if (viewMode === 'login-master') {
+    return (
+      <MasterAuthGate
+        accounts={accounts}
+        onAuthenticated={handleAuthenticated}
+        onGoogleAuthenticated={(user) => handleGoogleAuthenticated(user, 'master')}
+        onBackToLanding={() => {
+          history.replaceState(null, '', window.location.pathname);
+          setViewMode('landing');
+        }}
+      />
+    );
+  }
+
+  if (viewMode === 'login-general' || !currentAccount) {
+    return (
+      <AuthPortalGate
+        initialRole={loginGeneralRole}
+        accounts={accounts}
+        onAuthenticated={handleAuthenticated}
+        onGoogleAuthenticated={handleGoogleAuthenticated}
+        onRegisterCandidate={handleRegisterCandidate}
+        onSubmitCompanyRequest={handleSubmitDemoLead}
+        onBackToLanding={() => setViewMode('landing')}
+      />
+    );
+  }
+
+  const activeCandidateCv: CandidateCvData | undefined =
+    currentAccount.role === 'candidate'
+      ? cvProfiles[currentAccount.id] || createDefaultCandidateCv(currentAccount)
+      : undefined;
+
+  const candidateApplications =
+    currentAccount.role === 'candidate'
+      ? jobApplications.filter((a) => a.candidateAccountId === currentAccount.id)
+      : [];
+
+  const myCandidateNotifications =
+    currentAccount.role === 'candidate'
+      ? candidateNotifications.filter((n) => n.candidateAccountId === currentAccount.id)
+      : [];
+
+  const unreadNotificationsCount = myCandidateNotifications.filter((n) => !n.read).length;
+
+  const handleMarkNotificationAsRead = (notificationId: string) => {
+    const target = candidateNotifications.find((n) => n.id === notificationId);
+    setCandidateNotifications((prev) =>
+      prev.map((n) => (n.id === notificationId ? { ...n, read: true } : n))
+    );
+    if (canSyncFirestore && firebaseUser && target) {
+      void saveNotificationToFirestore({ ...target, read: true }, firebaseUser.uid);
+    }
+  };
+
+  const handleMarkAllNotificationsAsRead = () => {
+    if (!currentAccount) return;
+    const toUpdate = candidateNotifications.filter(
+      (n) => n.candidateAccountId === currentAccount.id && !n.read
+    );
+    setCandidateNotifications((prev) =>
+      prev.map((n) =>
+        n.candidateAccountId === currentAccount.id ? { ...n, read: true } : n
+      )
+    );
+    if (canSyncFirestore && firebaseUser) {
+      for (const n of toUpdate) {
+        void saveNotificationToFirestore({ ...n, read: true }, firebaseUser.uid);
+      }
+    }
+  };
+
+  const renderSection = () => {
+    if (currentAccount.role === 'master' && activeSection === 'accesos') {
+      return (
+        <MasterAccessSection
+          accounts={accounts}
+          demoLeads={demoLeads}
+          masterEmail={currentAccount.email}
+          onCreateAccount={handleCreateAccount}
+          onCreateCompanyDemo5Days={handleCreateCompanyDemo5Days}
+          onUpdateAccount={handleUpdateAccount}
+          onDeleteAccount={handleDeleteAccount}
+          onToggleAccountStatus={handleToggleAccountStatus}
+          onConvertLeadToCompany={handleConvertLeadToCompany}
+          onConvertLeadToDemo5Days={handleConvertLeadToDemo5Days}
+          onExtendCompanyDemo5Days={handleExtendCompanyDemo5Days}
+          onConvertDemoToFullPlan={handleConvertDemoToFullPlan}
+        />
+      );
+    }
+
+    switch (activeSection) {
+      case 'notificaciones':
+        return currentAccount.role === 'candidate' && activeCandidateCv ? (
+          <CandidateNotificationsSection
+            currentAccount={currentAccount}
+            accounts={accounts}
+            notifications={myCandidateNotifications}
+            candidateApplications={candidateApplications}
+            publishedJobs={jobPostings.filter((j) => j.status === 'Publicada')}
+            candidateCv={activeCandidateCv}
+            onMarkAsRead={handleMarkNotificationAsRead}
+            onMarkAllAsRead={handleMarkAllNotificationsAsRead}
+            onApplyToJob={handleApplyToJob}
+            onSendFollowUp={handleSendCandidateFollowUp}
+            onOpenVacancies={() => setActiveSection('vacantes')}
+            onOpenCvEditor={() => setActiveSection('perfil-cv')}
+          />
+        ) : (
+          <UxUiDashboardsSection
+            profileRole={currentAccount.role}
+            accountName={currentAccount.fullName}
+          />
+        );
+      case 'vacantes':
+        return (
+          <VacanciesPortalSection
+            currentAccount={currentAccount}
+            accounts={accounts}
+            cvProfiles={cvProfiles}
+            jobPostings={jobPostings}
+            jobApplications={jobApplications}
+            candidateCv={activeCandidateCv}
+            onCreateJob={handleCreateJob}
+            onUpdateJob={handleUpdateJob}
+            onApproveJob={handleApproveJob}
+            onRejectJob={handleRejectJob}
+            onToggleCloseJob={handleToggleCloseJob}
+            onDeleteJob={handleDeleteJob}
+            onApplyToJob={handleApplyToJob}
+            onAdvanceApplicationStage={handleAdvanceApplicationStage}
+            onDiscardApplication={handleDiscardApplication}
+            onAutoEvaluateJobApplicants={handleAutoEvaluateJobApplicants}
+            onAutoEvaluateSingleApplication={handleAutoEvaluateSingleApplication}
+            onSendFollowUp={handleSendCandidateFollowUp}
+            onOpenCvEditor={
+              currentAccount.role === 'candidate'
+                ? () => setActiveSection('perfil-cv')
+                : undefined
+            }
+          />
+        );
+      case 'buscar-candidatos':
+        return currentAccount.role !== 'candidate' ? (
+          <CandidateSearchSection
+            currentAccount={currentAccount}
+            accounts={accounts}
+            cvProfiles={cvProfiles}
+            jobPostings={jobPostings}
+            jobApplications={jobApplications}
+            onGoToVacancies={() => setActiveSection('vacantes')}
+          />
+        ) : (
+          <UxUiDashboardsSection
+            profileRole={currentAccount.role}
+            accountName={currentAccount.fullName}
+          />
+        );
+      case 'ux-dashboards':
+        return (
+          <UxUiDashboardsSection
+            profileRole={currentAccount.role}
+            accountName={currentAccount.fullName}
+            accountCountry={currentAccount.country}
+            companyOrganization={
+              currentAccount.role === 'company' ? currentAccount.organization : undefined
+            }
+            companyLogoUrl={
+              currentAccount.role === 'company' ? currentAccount.logoUrl : undefined
+            }
+            onOpenCompanyEditor={
+              currentAccount.role === 'company'
+                ? () => setActiveSection('perfil-empresa')
+                : undefined
+            }
+            onOpenCandidateSearch={
+              currentAccount.role === 'company'
+                ? () => setActiveSection('buscar-candidatos')
+                : undefined
+            }
+            candidateCv={activeCandidateCv}
+            candidateApplications={candidateApplications}
+            jobPostings={jobPostings}
+            onSendFollowUp={
+              currentAccount.role === 'candidate'
+                ? handleSendCandidateFollowUp
+                : undefined
+            }
+            onOpenCvEditor={
+              currentAccount.role === 'candidate'
+                ? () => setActiveSection('perfil-cv')
+                : undefined
+            }
+            onOpenVacancies={
+              currentAccount.role === 'candidate'
+                ? () => setActiveSection('vacantes')
+                : undefined
+            }
+            onOpenNotifications={
+              currentAccount.role === 'candidate'
+                ? () => setActiveSection('notificaciones')
+                : undefined
+            }
+            unreadNotificationsCount={unreadNotificationsCount}
+          />
+        );
+      case 'modulos':
+        return <PlatformModulesSection profileRole={currentAccount.role} />;
+      case 'perfil-cv':
+        return currentAccount.role === 'candidate' && activeCandidateCv ? (
+          <CandidateCvEditor
+            cvData={activeCandidateCv}
+            onSaveCv={handleSaveCandidateCv}
+          />
+        ) : (
+          <UxUiDashboardsSection
+            profileRole={currentAccount.role}
+            accountName={currentAccount.fullName}
+          />
+        );
+      case 'perfil-empresa':
+        return currentAccount.role === 'company' ? (
+          <CompanyProfileEditor
+            companyAccount={currentAccount}
+            onUpdateCompanyProfile={handleUpdateCompanyProfile}
+          />
+        ) : (
+          <UxUiDashboardsSection
+            profileRole={currentAccount.role}
+            accountName={currentAccount.fullName}
+          />
+        );
+      case 'ia':
+        return currentAccount.role !== 'candidate' ? (
+          <AiEngineSection />
+        ) : (
+          <UxUiDashboardsSection
+            profileRole={currentAccount.role}
+            accountName={currentAccount.fullName}
+          />
+        );
+      case 'propuesta':
+        return currentAccount.role === 'master' ? (
+          <ValuePropositionSection />
+        ) : (
+          <UxUiDashboardsSection profileRole={currentAccount.role} />
+        );
+      case 'arquitectura':
+        return currentAccount.role === 'master' ? (
+          <TechArchitectureSection />
+        ) : (
+          <UxUiDashboardsSection profileRole={currentAccount.role} />
+        );
+      case 'base-datos':
+        return currentAccount.role === 'master' ? (
+          <DatabaseErdSection />
+        ) : (
+          <UxUiDashboardsSection profileRole={currentAccount.role} />
+        );
+      case 'roadmap-kpis':
+        return currentAccount.role === 'master' ? (
+          <RoadmapKpisSection />
+        ) : (
+          <UxUiDashboardsSection profileRole={currentAccount.role} />
+        );
+      case 'financiero':
+        return currentAccount.role === 'master' ? (
+          <FinancialModelSection />
+        ) : (
+          <UxUiDashboardsSection profileRole={currentAccount.role} />
+        );
+      case 'entregables':
+        return currentAccount.role === 'master' ? (
+          <DeliverablesSection />
+        ) : (
+          <UxUiDashboardsSection profileRole={currentAccount.role} />
+        );
+      default:
+        return (
+          <UxUiDashboardsSection
+            profileRole={currentAccount.role}
+            accountName={currentAccount.fullName}
+            accountCountry={currentAccount.country}
+            companyOrganization={
+              currentAccount.role === 'company' ? currentAccount.organization : undefined
+            }
+            companyLogoUrl={
+              currentAccount.role === 'company' ? currentAccount.logoUrl : undefined
+            }
+            onOpenCompanyEditor={
+              currentAccount.role === 'company'
+                ? () => setActiveSection('perfil-empresa')
+                : undefined
+            }
+            onOpenCandidateSearch={
+              currentAccount.role === 'company'
+                ? () => setActiveSection('buscar-candidatos')
+                : undefined
+            }
+            candidateCv={activeCandidateCv}
+            candidateApplications={candidateApplications}
+            jobPostings={jobPostings}
+            onSendFollowUp={
+              currentAccount.role === 'candidate'
+                ? handleSendCandidateFollowUp
+                : undefined
+            }
+            onOpenCvEditor={
+              currentAccount.role === 'candidate'
+                ? () => setActiveSection('perfil-cv')
+                : undefined
+            }
+            onOpenVacancies={
+              currentAccount.role === 'candidate'
+                ? () => setActiveSection('vacantes')
+                : undefined
+            }
+            onOpenNotifications={
+              currentAccount.role === 'candidate'
+                ? () => setActiveSection('notificaciones')
+                : undefined
+            }
+            unreadNotificationsCount={unreadNotificationsCount}
+          />
+        );
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex bg-[#F4F6F9] text-[#0F172A]">
+      <SidebarNav
+        currentAccount={currentAccount}
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        onLogout={handleLogout}
+        mobileOpen={mobileOpen}
+        onCloseMobile={() => setMobileOpen(false)}
+        unreadNotificationsCount={unreadNotificationsCount}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopHeader
+          currentAccount={currentAccount}
+          activeSection={activeSection}
+          onOpenMobile={() => setMobileOpen(true)}
+          onGoToLanding={() => setViewMode('landing')}
+          onLogout={handleLogout}
+          unreadNotificationsCount={unreadNotificationsCount}
+          onOpenNotifications={
+            currentAccount.role === 'candidate'
+              ? () => setActiveSection('notificaciones')
+              : undefined
+          }
+          firebaseUser={firebaseUser}
+          onConnectGoogleAuth={handleConnectGoogleAuthFromHeader}
+        />
+
+        <main className="flex-1 px-4 sm:px-8 py-6 max-w-[1320px] w-full mx-auto">
+          {renderSection()}
+        </main>
+
+        <footer className="px-4 sm:px-8 py-4 border-t border-slate-200 bg-white text-xs text-slate-500 flex flex-col lg:flex-row lg:items-center justify-between gap-3 no-print">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-semibold text-[#0C336B]">Optimum Talent ATS+</span>
+            <span>· {CORPORATE_CONTACT.location} ·</span>
+            <a
+              href={`mailto:${CORPORATE_CONTACT.email}`}
+              className="text-[#0F7E8E] hover:underline font-mono"
+            >
+              {CORPORATE_CONTACT.email}
+            </a>
+            <span>·</span>
+            <a href={CORPORATE_CONTACT.phones[0].href} className="hover:text-[#0C336B] font-mono">
+              {CORPORATE_CONTACT.phones[0].display}
+            </a>
+            <span>/</span>
+            <a href={CORPORATE_CONTACT.phones[1].href} className="hover:text-[#0C336B] font-mono">
+              {CORPORATE_CONTACT.phones[1].display}
+            </a>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {CORPORATE_CONTACT.socialLinks.map((social) => (
+              <a
+                key={social.id}
+                href={social.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={social.label}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-[#F8FAFC] text-[#0C336B] hover:border-[#0F7E8E]"
+              >
+                <SocialBrandIcon id={social.id} className="w-3.5 h-3.5" />
+                <span>{social.label}</span>
+              </a>
+            ))}
+            <a
+              href={CORPORATE_CONTACT.presentationPdfUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0C336B] text-white font-semibold hover:bg-[#0F7E8E]"
+            >
+              Presentación PDF
+            </a>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}
