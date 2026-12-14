@@ -22,6 +22,7 @@ interface PasswordResetTokenRecord {
 
 const passwordResetTokens = new Map<string, PasswordResetTokenRecord>();
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PLATFORM_URL = 'https://optimum-talent-ats.netlify.app/';
 
 function hashRecoveryCode(code: string, salt: string): string {
   return crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
@@ -300,7 +301,49 @@ async function startServer() {
     }
   });
 
-  app.post('/api/applications/rejection-email', (req, res) => {
+  app.post('/api/email/send', async (req, res) => {
+    const { toEmail, subject, body, ccEmail } = req.body as {
+      toEmail?: string;
+      subject?: string;
+      body?: string;
+      ccEmail?: string;
+    };
+
+    const cleanTo = typeof toEmail === 'string' ? toEmail.trim() : '';
+    if (!cleanTo || !EMAIL_REGEX.test(cleanTo)) {
+      res.status(400).json({ error: 'Correo destino inválido.' });
+      return;
+    }
+
+    const cleanSubject =
+      typeof subject === 'string' && subject.trim()
+        ? subject.trim().slice(0, 240)
+        : 'Notificación — Optimum Talent ATS+';
+    const cleanBody =
+      typeof body === 'string' && body.trim()
+        ? body.trim().slice(0, 8000)
+        : `Notificación de Optimum Talent ATS+: ${PLATFORM_URL}`;
+    const finalBody = cleanBody.includes(PLATFORM_URL)
+      ? cleanBody
+      : `${cleanBody}\n\nIngresa a la plataforma Optimum Talent ATS+: ${PLATFORM_URL}`;
+
+    const delivery = await dispatchTransactionalEmail({
+      to: cleanTo,
+      cc:
+        typeof ccEmail === 'string' && EMAIL_REGEX.test(ccEmail.trim())
+          ? ccEmail.trim()
+          : undefined,
+      subject: cleanSubject,
+      text: finalBody,
+    });
+
+    res.json({
+      ok: true,
+      deliveredExternally: delivery.deliveredExternally,
+    });
+  });
+
+  app.post('/api/applications/rejection-email', async (req, res) => {
     const {
       candidateName,
       candidateEmail,
@@ -337,18 +380,24 @@ async function startServer() {
       `Te agradecemos sinceramente por haber participado en el proceso de selección para la plaza de "${jobTitle}" en ${company}.\n\n` +
       `Queremos informarte que, en esta ocasión, ${thresholdNote ? '' : 'tras analizar las postulaciones recibidas, '}no quedaste seleccionado/a para dicha vacante.\n\n` +
       thresholdNote +
-      `Valoramos mucho tu interés y perfil profesional, por lo que te invitamos cordialmente a mantener tu currículum actualizado y seguir aplicando a nuestras próximas plazas vacantes en Optimum Talent ATS+.\n\n` +
+      `Valoramos mucho tu interés y perfil profesional, por lo que te invitamos cordialmente a mantener tu currículum actualizado y seguir aplicando a nuestras próximas plazas vacantes en Optimum Talent ATS+: ${PLATFORM_URL}\n\n` +
       `Atentamente,\n` +
       `Equipo de Atracción de Talento · ${company}\n` +
       `Optimum Talent ATS+`;
 
     const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const delivery = await dispatchTransactionalEmail({
+      to: candidateEmail,
+      subject,
+      text: body,
+    });
     console.log(
       `[Optimum Talent Mailer] Correo programado de agradecimiento enviado a ${candidateEmail} (${jobTitle}${autoRejected ? ` · Auto-descarte ${matchPercentage}%` : ''})`
     );
 
     res.json({
       ok: true,
+      deliveredExternally: delivery.deliveredExternally,
       emailRecord: {
         toEmail: candidateEmail,
         toName,
@@ -360,7 +409,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/applications/followup-email', (req, res) => {
+  app.post('/api/applications/followup-email', async (req, res) => {
     const {
       candidateName,
       candidateEmail,
@@ -403,15 +452,21 @@ async function startServer() {
       `Agradezco su consideración y quedo completamente atento/a para responder a la brevedad en caso de que requieran información adicional, documentación o alguna solicitud complementaria para continuar con el proceso.\n\n` +
       `Atentamente,\n` +
       `${fromName}\n` +
-      `Candidato en Optimum Talent ATS+`;
+      `Candidato en Optimum Talent ATS+ (${PLATFORM_URL})`;
 
     const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const delivery = await dispatchTransactionalEmail({
+      to: publisherEmail,
+      subject,
+      text: body,
+    });
     console.log(
       `[Optimum Talent Mailer] Seguimiento de candidato (${fromName}) enviado a ${publisherEmail} (${recipientRole}) para "${jobTitle}"`
     );
 
     res.json({
       ok: true,
+      deliveredExternally: delivery.deliveredExternally,
       emailRecord: {
         id: `FUP-${Date.now()}`,
         toEmail: publisherEmail,
@@ -425,7 +480,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/applications/advance-notification', (req, res) => {
+  app.post('/api/applications/advance-notification', async (req, res) => {
     const {
       candidateName,
       candidateEmail,
@@ -472,7 +527,7 @@ async function startServer() {
       `Nos complace informarte que has avanzado en el proceso de selección para la plaza de "${jobTitle}" en ${company}${matchText}.\n\n` +
       `• Etapa anterior: ${prevLabel}\n` +
       `• Nueva etapa actual: ${newStage}\n\n` +
-      `Por favor mantente atento/a a tu correo electrónico, WhatsApp y al apartado de Notificaciones en Optimum Talent ATS+ para futuras indicaciones o evaluaciones.\n\n` +
+      `Por favor mantente atento/a a tu correo electrónico, WhatsApp y al apartado de Notificaciones en Optimum Talent ATS+ para futuras indicaciones o evaluaciones: ${PLATFORM_URL}\n\n` +
       `Atentamente,\n` +
       `Equipo de Atracción de Talento · ${company}\n` +
       `Optimum Talent ATS+`;
@@ -481,12 +536,18 @@ async function startServer() {
       `Hola ${toName} 👋, desde *Optimum Talent ATS+* (${company}) te confirmamos que tu postulación a *${jobTitle}* avanzó a la etapa *${newStage}*${matchText}. Ingresa a tu perfil de candidato en la plataforma para dar seguimiento. ¡Mucho éxito!`;
 
     const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const delivery = await dispatchTransactionalEmail({
+      to: candidateEmail,
+      subject: emailSubject,
+      text: emailBody,
+    });
     console.log(
       `[Optimum Talent Notifier] Avance a "${newStage}" enviado a ${toName} vía Plataforma, Correo (${candidateEmail}) y WhatsApp (${phone}) para "${jobTitle}"`
     );
 
     res.json({
       ok: true,
+      deliveredExternally: delivery.deliveredExternally,
       dispatch: {
         title,
         message: platformMessage,
@@ -511,7 +572,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/demos/request-email', (req, res) => {
+  app.post('/api/demos/request-email', async (req, res) => {
     const {
       contactName,
       companyName,
@@ -551,16 +612,23 @@ async function startServer() {
       `• WhatsApp: ${whatsapp || 'No especificado'}\n` +
       `• País: ${country || 'Honduras'}\n` +
       `• Plan de interés: ${planInterest || 'Plan Profesional'}\n\n` +
-      `Puedes ingresar al Perfil Maestro para habilitar su acceso Demo de 5 días en 1 clic.\n\n` +
+      `Puedes ingresar al Perfil Maestro para habilitar su acceso Demo de 5 días en 1 clic: ${PLATFORM_URL}\n\n` +
       `Notificación automática de Optimum Talent ATS+`;
 
     const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const delivery = await dispatchTransactionalEmail({
+      to: masterTarget,
+      cc: email,
+      subject,
+      text: body,
+    });
     console.log(
       `[Optimum Talent Mailer] Solicitud de Demo (${companyName}) registrada y enviada a ${masterTarget} (copia de referencia: ${email})`
     );
 
     res.json({
       ok: true,
+      deliveredExternally: delivery.deliveredExternally,
       emailRecord: {
         id: `DEMO-REQ-${Date.now()}`,
         toEmail: masterTarget,
@@ -573,7 +641,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/demos/activate-email', (req, res) => {
+  app.post('/api/demos/activate-email', async (req, res) => {
     const {
       contactName,
       companyName,
@@ -613,16 +681,24 @@ async function startServer() {
       `• Inicio de demo: ${demoStartedAt || 'Hoy'}\n` +
       `• Fecha de vencimiento (5 días): ${demoExpiresAt}\n\n` +
       `Durante estos 5 días podrás publicar vacantes, revisar candidatos con el motor de Matching IA, evaluar con pruebas gamificadas y consultar el dashboard ejecutivo.\n\n` +
+      `Ingresa a la plataforma aquí: ${PLATFORM_URL}\n\n` +
       `Atentamente,\n` +
       `Optimum Talent ATS+ · ${masterEmail}`;
 
     const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const delivery = await dispatchTransactionalEmail({
+      to: clientEmail,
+      cc: masterEmail,
+      subject,
+      text: body,
+    });
     console.log(
       `[Optimum Talent Mailer] Demo de 5 días (${companyName}) activada y notificada a ${clientEmail} (CC: ${masterEmail})`
     );
 
     res.json({
       ok: true,
+      deliveredExternally: delivery.deliveredExternally,
       emailRecord: {
         id: `DEMO-ACT-${Date.now()}`,
         toEmail: clientEmail,
@@ -687,7 +763,7 @@ async function startServer() {
       `• Especialidad / Perfil: ${specialtyLabel}\n` +
       `• Ubicación: ${cityLabel}, ${countryLabel}\n` +
       `• Origen del registro: ${sourceLabel}\n\n` +
-      `A partir de ahora recibirás confirmaciones automáticas en este correo cada vez que actualices tu perfil o avances en tus procesos de selección. También puedes iniciar sesión y completar tu Currículum Vitae digital para postularte a nuestras plazas vacantes.\n\n` +
+      `A partir de ahora recibirás confirmaciones automáticas en este correo cada vez que actualices tu perfil o avances en tus procesos de selección. También puedes iniciar sesión y completar tu Currículum Vitae digital para postularte a nuestras plazas vacantes en: ${PLATFORM_URL}\n\n` +
       `Atentamente,\nEquipo Optimum Talent ATS+`;
 
     const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
@@ -771,7 +847,7 @@ async function startServer() {
       (availability
         ? `• Disponibilidad laboral: ${String(availability).trim().slice(0, 120)}\n`
         : '') +
-      `\nSi tú realizaste estos cambios no necesitas hacer nada más. Si no reconoces esta actualización, te recomendamos recuperar tu contraseña de inmediato desde el portal de acceso.\n\n` +
+      `\nSi tú realizaste estos cambios no necesitas hacer nada más. Si no reconoces esta actualización, te recomendamos recuperar tu contraseña de inmediato desde el portal de acceso: ${PLATFORM_URL}\n\n` +
       `Atentamente,\nEquipo Optimum Talent ATS+`;
 
     const delivery = await dispatchTransactionalEmail({
@@ -839,6 +915,7 @@ async function startServer() {
       `Tu código de verificación de 6 dígitos es: ${code}\n` +
       `Este código expira en 15 minutos.\n\n` +
       `Si no solicitaste restablecer tu contraseña, puedes ignorar este correo de forma segura.\n\n` +
+      `Portal de acceso Optimum Talent ATS+: ${PLATFORM_URL}\n\n` +
       `Atentamente,\nSeguridad de Acceso · Optimum Talent ATS+`;
 
     const delivery = await dispatchTransactionalEmail({
@@ -944,10 +1021,10 @@ async function startServer() {
     const body =
       `Hola ${recipientName},\n\n` +
       `Te confirmamos que la contraseña de tu cuenta asociada a ${normalizedEmail} fue actualizada correctamente el ${sentAt}.\n\n` +
-      `Ya puedes ingresar a Optimum Talent ATS+ utilizando tu nueva contraseña.\n\n` +
+      `Ya puedes ingresar a Optimum Talent ATS+ utilizando tu nueva contraseña: ${PLATFORM_URL}\n\n` +
       `Atentamente,\nSeguridad de Acceso · Optimum Talent ATS+`;
 
-    await dispatchTransactionalEmail({
+    const delivery = await dispatchTransactionalEmail({
       to: normalizedEmail,
       subject,
       text: body,
@@ -958,6 +1035,7 @@ async function startServer() {
 
     res.json({
       ok: true,
+      deliveredExternally: delivery.deliveredExternally,
       emailRecord: {
         toEmail: normalizedEmail,
         subject,

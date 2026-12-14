@@ -14,6 +14,8 @@ import {
   saveJobPostingToFirestore,
   saveNotificationToFirestore,
 } from './services/firestoreService';
+import { EmailStatusNotification, EmailStatusToast } from './components/EmailStatusToast';
+import { sendEmailViaEmailJS } from './services/emailJsService';
 import { AuthPortalGate, PasswordRecoveryPreview } from './components/AuthPortalGate';
 import { CandidateCvEditor } from './components/CandidateCvEditor';
 import { CompanyProfileEditor } from './components/CompanyProfileEditor';
@@ -92,6 +94,106 @@ export default function App() {
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const syncedUidRef = useRef<string | null>(null);
+  const [emailToast, setEmailToast] = useState<EmailStatusNotification | null>(null);
+  const emailToastTimerRef = useRef<number | null>(null);
+  const clientRecoveryCodesRef = useRef<
+    Map<string, { code: string; expiresAt: number; attempts: number }>
+  >(new Map());
+
+  const showEmailToast = (next: Omit<EmailStatusNotification, 'id'>) => {
+    const id = Date.now();
+    setEmailToast({ ...next, id });
+    if (emailToastTimerRef.current !== null) {
+      window.clearTimeout(emailToastTimerRef.current);
+    }
+    emailToastTimerRef.current = window.setTimeout(() => {
+      setEmailToast((prev) => (prev?.id === id ? null : prev));
+    }, 6500);
+  };
+
+  const triggerEmailJsDispatch = async (params: {
+    toEmail: string;
+    userName: string;
+    subject: string;
+    message: string;
+    alreadyDeliveredExternally?: boolean;
+    ccEmail?: string;
+  }) => {
+    if (params.alreadyDeliveredExternally) {
+      showEmailToast({
+        type: 'success',
+        toEmail: params.toEmail,
+        subject: params.subject,
+        message: params.subject,
+      });
+      return;
+    }
+
+    try {
+      const result = await sendEmailViaEmailJS({
+        to_email: params.toEmail,
+        user_name: params.userName,
+        subject: params.subject,
+        message: params.message,
+      });
+
+      if (result.ok) {
+        showEmailToast({
+          type: 'success',
+          toEmail: result.toEmail,
+          subject: result.subject,
+          message: result.subject,
+        });
+        return;
+      }
+
+      try {
+        const fallbackRes = await fetch('/api/email/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            toEmail: params.toEmail,
+            subject: params.subject,
+            body: params.message,
+            ccEmail: params.ccEmail,
+          }),
+        });
+        if (fallbackRes.ok) {
+          const fallbackData = (await fallbackRes.json()) as {
+            deliveredExternally?: boolean;
+          };
+          if (fallbackData?.deliveredExternally) {
+            showEmailToast({
+              type: 'success',
+              toEmail: params.toEmail,
+              subject: params.subject,
+              message: params.subject,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Backend email fallback unavailable (e.g. static deployment)
+      }
+
+      showEmailToast({
+        type: 'error',
+        toEmail: result.toEmail || params.toEmail,
+        subject: result.subject,
+        message:
+          result.error ||
+          'No se pudo enviar el correo electrónico automático; la operación principal continuó sin interrupciones.',
+      });
+    } catch {
+      showEmailToast({
+        type: 'error',
+        toEmail: params.toEmail,
+        subject: params.subject,
+        message:
+          'No se pudo enviar el correo electrónico automático; la operación principal continuó sin interrupciones.',
+      });
+    }
+  };
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -344,6 +446,7 @@ export default function App() {
       `Ubicación: ${account.city}, ${account.country}\n` +
       `Origen: ${origin}`;
     let toEmail = account.email;
+    let deliveredExternally = false;
 
     try {
       const response = await fetch('/api/candidates/welcome-email', {
@@ -363,6 +466,7 @@ export default function App() {
         toEmail = String(data.emailRecord.toEmail || account.email);
         subject = String(data.emailRecord.subject || subject);
         body = String(data.emailRecord.body || body);
+        deliveredExternally = Boolean(data.deliveredExternally);
       }
     } catch {
       // Fallback to local structured notification record
@@ -399,6 +503,14 @@ export default function App() {
     if ((canSyncFirestore || Boolean(actorUidOverride)) && effectiveUid) {
       void saveNotificationToFirestore(welcomeNotif, effectiveUid);
     }
+
+    void triggerEmailJsDispatch({
+      toEmail,
+      userName: account.fullName,
+      subject,
+      message: body,
+      alreadyDeliveredExternally: deliveredExternally,
+    });
   };
 
   const dispatchCandidateProfileUpdatedEmail = async (params: {
@@ -416,6 +528,7 @@ export default function App() {
       `Te confirmamos que se registraron cambios en tu perfil de candidato (${changedSections.join(', ')}) el ${sentAt}.\n\n` +
       `Correo asociado: ${account.email}`;
     let toEmail = account.email;
+    let deliveredExternally = false;
 
     try {
       const response = await fetch('/api/candidates/profile-updated-email', {
@@ -435,6 +548,7 @@ export default function App() {
         toEmail = String(data.emailRecord.toEmail || account.email);
         subject = String(data.emailRecord.subject || subject);
         body = String(data.emailRecord.body || body);
+        deliveredExternally = Boolean(data.deliveredExternally);
       }
     } catch {
       // Fallback to local structured notification record
@@ -470,6 +584,15 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveNotificationToFirestore(updateNotif, firebaseUser.uid);
     }
+
+    void triggerEmailJsDispatch({
+      toEmail,
+      userName: account.fullName,
+      subject,
+      message: body,
+      alreadyDeliveredExternally: deliveredExternally,
+      ccEmail: previousEmail,
+    });
   };
 
   const handleAuthenticated = (account: ProvisionedAccount) => {
@@ -755,6 +878,7 @@ export default function App() {
     let body =
       `Estimado/a ${updatedAccount.fullName},\n\n` +
       `Te confirmamos que tu contraseña de acceso fue actualizada desde tu perfil el ${sentAt}.`;
+    let deliveredExternally = false;
 
     try {
       const response = await fetch('/api/candidates/profile-updated-email', {
@@ -772,6 +896,7 @@ export default function App() {
       if (response.ok && data?.emailRecord) {
         subject = String(data.emailRecord.subject || subject);
         body = String(data.emailRecord.body || body);
+        deliveredExternally = Boolean(data.deliveredExternally);
       }
     } catch {
       // Local fallback
@@ -807,6 +932,14 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveNotificationToFirestore(secNotif, firebaseUser.uid);
     }
+
+    void triggerEmailJsDispatch({
+      toEmail: updatedAccount.email,
+      userName: updatedAccount.fullName,
+      subject,
+      message: body,
+      alreadyDeliveredExternally: deliveredExternally,
+    });
 
     return { notifiedEmail: updatedAccount.email };
   };
@@ -849,24 +982,82 @@ export default function App() {
           role: payload.role,
         }),
       });
-      const data = await response.json();
-      if (!response.ok) {
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await response.json();
+        if (!response.ok) {
+          return {
+            ok: false,
+            error: data?.error || 'No se pudo generar el código de recuperación.',
+          };
+        }
+        const sandboxPreview = data.sandboxPreview as PasswordRecoveryPreview | undefined;
+        const deliveredExternally = Boolean(data.deliveredExternally);
+        if (sandboxPreview) {
+          void triggerEmailJsDispatch({
+            toEmail: sandboxPreview.toEmail,
+            userName: match.fullName,
+            subject: sandboxPreview.subject,
+            message: sandboxPreview.body,
+            alreadyDeliveredExternally: deliveredExternally,
+          });
+        } else if (deliveredExternally) {
+          void triggerEmailJsDispatch({
+            toEmail: match.email,
+            userName: match.fullName,
+            subject: 'Código de recuperación de contraseña — Optimum Talent ATS+',
+            message: `Se envió tu código de recuperación a ${match.email}.`,
+            alreadyDeliveredExternally: true,
+          });
+        }
         return {
-          ok: false,
-          error: data?.error || 'No se pudo generar el código de recuperación.',
+          ok: true,
+          deliveredExternally,
+          sandboxPreview,
         };
       }
-      return {
-        ok: true,
-        deliveredExternally: Boolean(data.deliveredExternally),
-        sandboxPreview: data.sandboxPreview as PasswordRecoveryPreview | undefined,
-      };
     } catch {
-      return {
-        ok: false,
-        error: 'No se pudo conectar con el servidor de correo para enviar el código.',
-      };
+      // Backend recovery endpoint unavailable (static hosting); continue with client fallback
     }
+
+    const randomBuf = new Uint32Array(1);
+    window.crypto.getRandomValues(randomBuf);
+    const code = String(100000 + (randomBuf[0] % 900000));
+    clientRecoveryCodesRef.current.set(`${payload.role}:${cleanEmail}`, {
+      code,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+      attempts: 0,
+    });
+
+    const sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const subject = 'Código de recuperación de contraseña — Optimum Talent ATS+';
+    const body =
+      `Hola ${match.fullName},\n\n` +
+      `Recibimos una solicitud para recuperar la contraseña de acceso de tu cuenta (${payload.role === 'company' ? 'Portal Empresas' : 'Portal Candidatos'}) asociada a ${match.email}.\n\n` +
+      `Tu código de verificación de 6 dígitos es: ${code}\n` +
+      `Este código expira en 15 minutos.\n\n` +
+      `Portal de acceso Optimum Talent ATS+: https://optimum-talent-ats.netlify.app/\n\n` +
+      `Atentamente,\nSeguridad de Acceso · Optimum Talent ATS+`;
+
+    const sandboxPreview: PasswordRecoveryPreview = {
+      toEmail: match.email,
+      subject,
+      body,
+      sentAt,
+    };
+
+    void triggerEmailJsDispatch({
+      toEmail: match.email,
+      userName: match.fullName,
+      subject,
+      message: body,
+    });
+
+    return {
+      ok: true,
+      deliveredExternally: false,
+      sandboxPreview,
+    };
   };
 
   const handleVerifyPasswordRecovery = async (payload: {
@@ -886,6 +1077,27 @@ export default function App() {
       };
     }
 
+    const cleanCode = payload.code.trim();
+    const cleanPass = payload.newPassword.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return {
+        ok: false,
+        error: 'El código de verificación debe tener exactamente 6 dígitos.',
+      };
+    }
+    if (cleanPass.length < 6 || cleanPass.length > 128) {
+      return {
+        ok: false,
+        error: 'La nueva contraseña debe tener entre 6 y 128 caracteres.',
+      };
+    }
+
+    let emailRecordFromServer:
+      | { toEmail?: string; subject?: string; body?: string; sentAt?: string }
+      | undefined;
+    let deliveredExternally = false;
+    let verifiedOnServer = false;
+
     try {
       const response = await fetch('/api/auth/password-recovery/verify', {
         method: 'POST',
@@ -893,66 +1105,121 @@ export default function App() {
         body: JSON.stringify({
           email: match.email,
           role: payload.role,
-          code: payload.code.trim(),
-          newPassword: payload.newPassword.trim(),
+          code: cleanCode,
+          newPassword: cleanPass,
           fullName: match.fullName,
         }),
       });
-      const data = await response.json();
-      if (!response.ok) {
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await response.json();
+        if (!response.ok) {
+          return {
+            ok: false,
+            error: data?.error || 'Código inválido o expirado.',
+          };
+        }
+        verifiedOnServer = true;
+        deliveredExternally = Boolean(data?.deliveredExternally);
+        emailRecordFromServer = data?.emailRecord;
+      }
+    } catch {
+      // Backend verify endpoint unavailable; try local fallback code store
+    }
+
+    if (!verifiedOnServer) {
+      const tokenKey = `${payload.role}:${cleanEmail}`;
+      const stored = clientRecoveryCodesRef.current.get(tokenKey);
+      if (!stored) {
         return {
           ok: false,
-          error: data?.error || 'Código inválido o expirado.',
+          error:
+            'No hay una solicitud de recuperación activa para este correo. Solicita un nuevo código.',
         };
       }
-
-      const cleanPass = payload.newPassword.trim();
-      setAccounts((prev) =>
-        prev.map((a) => (a.id === match.id ? { ...a, accessCode: cleanPass } : a))
-      );
-
-      if (match.role === 'candidate') {
-        const sentAt =
-          data?.emailRecord?.sentAt || new Date().toISOString().replace('T', ' ').slice(0, 16);
-        const recNotif: CandidateNotification = {
-          id: `NOTIF-REC-${match.id}-${Date.now()}`,
-          candidateAccountId: match.id,
-          type: 'recuperacion-contrasena',
-          title: 'Contraseña Restablecida Mediante Recuperación',
-          message: `Tu contraseña de acceso fue restablecida y se envió confirmación a ${match.email}.`,
-          createdAt: sentAt,
-          read: false,
-          channels: {
-            platform: true,
-            email: {
-              sent: true,
-              toEmail: match.email,
-              subject:
-                data?.emailRecord?.subject ||
-                'Confirmación: Tu contraseña ha sido restablecida — Optimum Talent ATS+',
-              body:
-                data?.emailRecord?.body ||
-                `Hola ${match.fullName}, tu contraseña asociada a ${match.email} fue restablecida.`,
-              sentAt,
-            },
-            whatsapp: {
-              sent: false,
-              toPhone: '',
-              message: '',
-              sentAt: '',
-            },
-          },
+      if (Date.now() > stored.expiresAt) {
+        clientRecoveryCodesRef.current.delete(tokenKey);
+        return {
+          ok: false,
+          error: 'El código de recuperación expiró. Solicita un nuevo código.',
         };
-        setCandidateNotifications((prev) => [recNotif, ...prev]);
       }
-
-      return { ok: true };
-    } catch {
-      return {
-        ok: false,
-        error: 'No se pudo conectar con el servidor para verificar el código.',
-      };
+      if (stored.attempts >= 5) {
+        clientRecoveryCodesRef.current.delete(tokenKey);
+        return {
+          ok: false,
+          error: 'Se superó el número máximo de intentos. Solicita un nuevo código.',
+        };
+      }
+      if (stored.code !== cleanCode) {
+        stored.attempts += 1;
+        clientRecoveryCodesRef.current.set(tokenKey, stored);
+        return {
+          ok: false,
+          error: `Código incorrecto. Te quedan ${Math.max(0, 5 - stored.attempts)} intento(s).`,
+        };
+      }
+      clientRecoveryCodesRef.current.delete(tokenKey);
     }
+
+    const updatedAccount: ProvisionedAccount = { ...match, accessCode: cleanPass };
+    setAccounts((prev) =>
+      prev.map((a) => (a.id === match.id ? updatedAccount : a))
+    );
+    if (canSyncFirestore && firebaseUser) {
+      void saveAccountToFirestore(updatedAccount, firebaseUser.uid);
+    }
+
+    const sentAt =
+      emailRecordFromServer?.sentAt || new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const confirmSubject =
+      emailRecordFromServer?.subject ||
+      'Confirmación: Tu contraseña ha sido restablecida — Optimum Talent ATS+';
+    const confirmBody =
+      emailRecordFromServer?.body ||
+      `Hola ${match.fullName}, te confirmamos que la contraseña de tu cuenta asociada a ${match.email} fue restablecida correctamente.`;
+
+    if (match.role === 'candidate') {
+      const recNotif: CandidateNotification = {
+        id: `NOTIF-REC-${match.id}-${Date.now()}`,
+        candidateAccountId: match.id,
+        type: 'recuperacion-contrasena',
+        title: 'Contraseña Restablecida Mediante Recuperación',
+        message: `Tu contraseña de acceso fue restablecida y se envió confirmación a ${match.email}.`,
+        createdAt: sentAt,
+        read: false,
+        channels: {
+          platform: true,
+          email: {
+            sent: true,
+            toEmail: match.email,
+            subject: confirmSubject,
+            body: confirmBody,
+            sentAt,
+          },
+          whatsapp: {
+            sent: false,
+            toPhone: '',
+            message: '',
+            sentAt: '',
+          },
+        },
+      };
+      setCandidateNotifications((prev) => [recNotif, ...prev]);
+      if (canSyncFirestore && firebaseUser) {
+        void saveNotificationToFirestore(recNotif, firebaseUser.uid);
+      }
+    }
+
+    void triggerEmailJsDispatch({
+      toEmail: match.email,
+      userName: match.fullName,
+      subject: confirmSubject,
+      message: confirmBody,
+      alreadyDeliveredExternally: deliveredExternally,
+    });
+
+    return { ok: true };
   };
 
   const handleUpdateCompanyProfile = (updates: {
@@ -1025,6 +1292,7 @@ export default function App() {
     const associatedMasterEmail = masterAcc?.email || 'optimuntalent@gmail.com';
     const submittedAt = new Date().toISOString().slice(0, 10);
     let emailRecord: DemoNotificationEmailRecord;
+    let deliveredExternally = false;
 
     try {
       const response = await fetch('/api/demos/request-email', {
@@ -1049,6 +1317,7 @@ export default function App() {
         throw new Error(data?.error || 'Error al enviar correo de solicitud');
       }
       emailRecord = data.emailRecord as DemoNotificationEmailRecord;
+      deliveredExternally = Boolean(data.deliveredExternally);
     } catch {
       emailRecord = {
         id: `DEMO-REQ-${Date.now()}`,
@@ -1074,6 +1343,21 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveDemoLeadToFirestore(newLead, firebaseUser.uid);
     }
+
+    void triggerEmailJsDispatch({
+      toEmail: lead.email,
+      userName: lead.contactName,
+      subject: `Confirmación de Solicitud de Demostración — ${lead.companyName} | Optimum Talent ATS+`,
+      message:
+        `Estimado/a ${lead.contactName} (${lead.companyName}),\n\n` +
+        `Hemos recibido tu solicitud de demostración (${lead.planInterest}) en Optimum Talent ATS+.\n` +
+        `Nuestro equipo revisará tus datos (WhatsApp: ${lead.whatsapp}, País: ${lead.country}) y habilitará tus credenciales a la brevedad.\n\n` +
+        `Enlace a la plataforma: https://optimum-talent-ats.netlify.app/\n\n` +
+        `Atentamente,\nOptimum Talent ATS+`,
+      alreadyDeliveredExternally: deliveredExternally,
+      ccEmail: associatedMasterEmail,
+    });
+
     return newLead;
   };
 
@@ -1090,6 +1374,7 @@ export default function App() {
     const expiresAt = addDaysIso(today, 5);
     const masterEmail = currentAccount?.email || 'optimuntalent@gmail.com';
     let emailRecord: DemoNotificationEmailRecord;
+    let deliveredExternally = false;
 
     try {
       const response = await fetch('/api/demos/activate-email', {
@@ -1111,6 +1396,7 @@ export default function App() {
         throw new Error(data?.error || 'Error enviando correo de demo 5 días');
       }
       emailRecord = data.emailRecord as DemoNotificationEmailRecord;
+      deliveredExternally = Boolean(data.deliveredExternally);
     } catch {
       emailRecord = {
         id: `DEMO-ACT-${Date.now()}`,
@@ -1149,6 +1435,16 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveAccountToFirestore(demoAcc, firebaseUser.uid);
     }
+
+    void triggerEmailJsDispatch({
+      toEmail: emailRecord.toEmail,
+      userName: payload.fullName.trim(),
+      subject: emailRecord.subject,
+      message: emailRecord.body,
+      alreadyDeliveredExternally: deliveredExternally,
+      ccEmail: emailRecord.ccEmail,
+    });
+
     return { account: demoAcc, emailRecord };
   };
 
@@ -1523,6 +1819,8 @@ export default function App() {
     sentBy: string,
     options?: { matchPercentage?: number; autoRejected?: boolean }
   ): Promise<RejectionEmailRecord> => {
+    let record: RejectionEmailRecord;
+    let deliveredExternally = false;
     try {
       const response = await fetch('/api/applications/rejection-email', {
         method: 'POST',
@@ -1541,14 +1839,15 @@ export default function App() {
       if (!response.ok || !data?.emailRecord) {
         throw new Error(data?.error || 'Error enviando notificación');
       }
-      return data.emailRecord as RejectionEmailRecord;
+      record = data.emailRecord as RejectionEmailRecord;
+      deliveredExternally = Boolean(data.deliveredExternally);
     } catch {
       const scoreReason =
         options?.autoRejected && typeof options?.matchPercentage === 'number'
           ? `\nNuestra evaluación automática de requisitos determinó un cumplimiento del ${options.matchPercentage}% respecto al perfil solicitado (el mínimo requerido por la plataforma para avanzar de etapa es 70%).\n`
           : '\n';
 
-      return {
+      record = {
         toEmail: target.candidateEmail,
         toName: target.candidateName,
         subject: `Agradecimiento y actualización sobre tu postulación: ${target.jobTitle} — ${target.companyName}`,
@@ -1564,6 +1863,16 @@ export default function App() {
           : sentBy,
       };
     }
+
+    void triggerEmailJsDispatch({
+      toEmail: record.toEmail,
+      userName: record.toName,
+      subject: record.subject,
+      message: record.body,
+      alreadyDeliveredExternally: deliveredExternally,
+    });
+
+    return record;
   };
 
   const dispatchAdvanceNotification = async (params: {
@@ -1581,6 +1890,7 @@ export default function App() {
     let message = `Felicidades ${application.candidateName}, tu postulación para "${application.jobTitle}" en ${application.companyName} avanzó de "${previousStage}" a la etapa "${newStage}".`;
     let sentAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
     let channels: CandidateNotification['channels'];
+    let deliveredExternally = false;
 
     try {
       const response = await fetch('/api/applications/advance-notification', {
@@ -1605,6 +1915,7 @@ export default function App() {
       message = data.dispatch.message;
       sentAt = data.dispatch.sentAt;
       channels = data.dispatch.channels;
+      deliveredExternally = Boolean(data.deliveredExternally);
     } catch {
       const matchText =
         typeof matchPercentage === 'number'
@@ -1681,6 +1992,16 @@ export default function App() {
       } catch {
         // Ignore if job only exists in local seed
       }
+    }
+
+    if (channels.email.sent) {
+      void triggerEmailJsDispatch({
+        toEmail: channels.email.toEmail,
+        userName: application.candidateName,
+        subject: channels.email.subject,
+        message: channels.email.body,
+        alreadyDeliveredExternally: deliveredExternally,
+      });
     }
   };
 
@@ -2083,6 +2404,7 @@ export default function App() {
           'optimuntalent@gmail.com';
 
     let emailRecord: FollowUpEmailRecord;
+    let deliveredExternally = false;
 
     try {
       const response = await fetch('/api/applications/followup-email', {
@@ -2103,6 +2425,7 @@ export default function App() {
         throw new Error(data?.error || 'Error enviando seguimiento');
       }
       emailRecord = data.emailRecord as FollowUpEmailRecord;
+      deliveredExternally = Boolean(data.deliveredExternally);
     } catch {
       const toName =
         publisherRole === 'master'
@@ -2134,46 +2457,71 @@ export default function App() {
     if (canSyncFirestore && firebaseUser) {
       void saveJobApplicationToFirestore(updatedApp, firebaseUser.uid);
     }
+
+    void triggerEmailJsDispatch({
+      toEmail: emailRecord.toEmail,
+      userName: emailRecord.toName,
+      subject: emailRecord.subject,
+      message: emailRecord.body,
+      alreadyDeliveredExternally: deliveredExternally,
+    });
+
     return emailRecord;
   };
 
+  const emailToastElement = (
+    <EmailStatusToast
+      notification={emailToast}
+      onDismiss={() => setEmailToast(null)}
+    />
+  );
+
   if (viewMode === 'landing') {
     return (
-      <PublicLandingPage
-        onOpenGeneralLogin={handleOpenGeneralLogin}
-        onOpenMasterLogin={handleOpenMasterLogin}
-        onSubmitDemoLead={handleSubmitDemoLead}
-      />
+      <>
+        <PublicLandingPage
+          onOpenGeneralLogin={handleOpenGeneralLogin}
+          onOpenMasterLogin={handleOpenMasterLogin}
+          onSubmitDemoLead={handleSubmitDemoLead}
+        />
+        {emailToastElement}
+      </>
     );
   }
 
   if (viewMode === 'login-master') {
     return (
-      <MasterAuthGate
-        accounts={accounts}
-        onAuthenticated={handleAuthenticated}
-        onGoogleAuthenticated={(user) => handleGoogleAuthenticated(user, 'master')}
-        onBackToLanding={() => {
-          history.replaceState(null, '', window.location.pathname);
-          setViewMode('landing');
-        }}
-      />
+      <>
+        <MasterAuthGate
+          accounts={accounts}
+          onAuthenticated={handleAuthenticated}
+          onGoogleAuthenticated={(user) => handleGoogleAuthenticated(user, 'master')}
+          onBackToLanding={() => {
+            history.replaceState(null, '', window.location.pathname);
+            setViewMode('landing');
+          }}
+        />
+        {emailToastElement}
+      </>
     );
   }
 
   if (viewMode === 'login-general' || !currentAccount) {
     return (
-      <AuthPortalGate
-        initialRole={loginGeneralRole}
-        accounts={accounts}
-        onAuthenticated={handleAuthenticated}
-        onGoogleAuthenticated={handleGoogleAuthenticated}
-        onRegisterCandidate={handleRegisterCandidate}
-        onSubmitCompanyRequest={handleSubmitDemoLead}
-        onRequestPasswordRecovery={handleRequestPasswordRecovery}
-        onVerifyPasswordRecovery={handleVerifyPasswordRecovery}
-        onBackToLanding={() => setViewMode('landing')}
-      />
+      <>
+        <AuthPortalGate
+          initialRole={loginGeneralRole}
+          accounts={accounts}
+          onAuthenticated={handleAuthenticated}
+          onGoogleAuthenticated={handleGoogleAuthenticated}
+          onRegisterCandidate={handleRegisterCandidate}
+          onSubmitCompanyRequest={handleSubmitDemoLead}
+          onRequestPasswordRecovery={handleRequestPasswordRecovery}
+          onVerifyPasswordRecovery={handleVerifyPasswordRecovery}
+          onBackToLanding={() => setViewMode('landing')}
+        />
+        {emailToastElement}
+      </>
     );
   }
 
@@ -2557,6 +2905,7 @@ export default function App() {
           </div>
         </footer>
       </div>
+      {emailToastElement}
     </div>
   );
 }
