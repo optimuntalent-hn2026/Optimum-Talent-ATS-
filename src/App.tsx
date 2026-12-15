@@ -38,6 +38,7 @@ import { TechArchitectureSection } from './components/sections/TechArchitectureS
 import { UxUiDashboardsSection } from './components/sections/UxUiDashboardsSection';
 import {
   evaluateCandidateEligibility,
+  getJobMinMatchPercentage,
   MINIMUM_ADVANCE_PERCENTAGE,
   VacanciesPortalSection,
 } from './components/sections/VacanciesPortalSection';
@@ -1817,8 +1818,12 @@ export default function App() {
       companyName: string;
     },
     sentBy: string,
-    options?: { matchPercentage?: number; autoRejected?: boolean }
+    options?: { matchPercentage?: number; minMatchPercentage?: number; autoRejected?: boolean }
   ): Promise<RejectionEmailRecord> => {
+    const requiredThreshold =
+      typeof options?.minMatchPercentage === 'number'
+        ? options.minMatchPercentage
+        : MINIMUM_ADVANCE_PERCENTAGE;
     let record: RejectionEmailRecord;
     let deliveredExternally = false;
     try {
@@ -1832,6 +1837,7 @@ export default function App() {
           companyName: target.companyName,
           sentBy,
           matchPercentage: options?.matchPercentage,
+          minMatchPercentage: requiredThreshold,
           autoRejected: options?.autoRejected,
         }),
       });
@@ -1844,7 +1850,7 @@ export default function App() {
     } catch {
       const scoreReason =
         options?.autoRejected && typeof options?.matchPercentage === 'number'
-          ? `\nNuestra evaluación automática de requisitos determinó un cumplimiento del ${options.matchPercentage}% respecto al perfil solicitado (el mínimo requerido por la plataforma para avanzar de etapa es 70%).\n`
+          ? `\nNuestra evaluación automática de requisitos determinó un cumplimiento del ${options.matchPercentage}% respecto al perfil solicitado (el mínimo requerido por la plataforma para avanzar de etapa es ${requiredThreshold}%).\n`
           : '\n';
 
       record = {
@@ -1859,7 +1865,7 @@ export default function App() {
           `Atentamente,\nEquipo de Atracción de Talento · ${target.companyName}`,
         sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
         sentBy: options?.autoRejected
-          ? 'Evaluador Automático Optimum Talent (Regla 70%)'
+          ? `Evaluador Automático Optimum Talent (Regla ${requiredThreshold}%)`
           : sentBy,
       };
     }
@@ -2018,7 +2024,8 @@ export default function App() {
     const candCv = cvProfiles[currentAccount.id] || createDefaultCandidateCv(currentAccount);
     const evalResult = evaluateCandidateEligibility(candCv, job);
     const evaluatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
-    const meetsMinimum = evalResult.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+    const requiredThreshold = evalResult.requiredMatchPercentage;
+    const meetsMinimum = evalResult.meetsThreshold;
 
     if (meetsMinimum) {
       const approvedApp: JobApplication = {
@@ -2034,7 +2041,7 @@ export default function App() {
         status: 'Filtro IA / Revisión',
         matchPercentage: evalResult.matchPercentage,
         autoDecision: 'Aprobado para Avanzar',
-        autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (mínimo ${MINIMUM_ADVANCE_PERCENTAGE}%). La plataforma aprobó automáticamente el avance a Filtro IA / Revisión.`,
+        autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (mínimo ${requiredThreshold}%). La plataforma aprobó automáticamente el avance a Filtro IA / Revisión.`,
         evaluatedAt,
         employmentApplicationForm: employmentForm,
       };
@@ -2071,8 +2078,12 @@ export default function App() {
         jobTitle: job.title,
         companyName: job.companyName,
       },
-      'Evaluador Automático Optimum Talent (Regla 70%)',
-      { matchPercentage: evalResult.matchPercentage, autoRejected: true }
+      `Evaluador Automático Optimum Talent (Regla ${requiredThreshold}%)`,
+      {
+        matchPercentage: evalResult.matchPercentage,
+        minMatchPercentage: requiredThreshold,
+        autoRejected: true,
+      }
     );
 
     const rejectedApp: JobApplication = {
@@ -2088,7 +2099,7 @@ export default function App() {
       status: 'Descartado',
       matchPercentage: evalResult.matchPercentage,
       autoDecision: 'Descartado Automáticamente',
-      autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo requerido del ${MINIMUM_ADVANCE_PERCENTAGE}%). Descartado automáticamente con correo programado enviado.`,
+      autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo requerido del ${requiredThreshold}%). Descartado automáticamente con correo programado enviado.`,
       evaluatedAt,
       rejectionEmail: emailRecord,
       employmentApplicationForm: employmentForm,
@@ -2100,7 +2111,7 @@ export default function App() {
       candidateAccountId: currentAccount.id,
       type: 'descarte-proceso',
       title: `Actualización de tu postulación: ${job.title}`,
-      message: `Obtuviste ${evalResult.matchPercentage}% de cumplimiento (mínimo ${MINIMUM_ADVANCE_PERCENTAGE}%). Se envió el correo de agradecimiento a ${emailRecord.toEmail}.`,
+      message: `Obtuviste ${evalResult.matchPercentage}% de cumplimiento (mínimo ${requiredThreshold}%). Se envió el correo de agradecimiento a ${emailRecord.toEmail}.`,
       createdAt: evaluatedAt,
       read: false,
       jobId: job.id,
@@ -2181,6 +2192,8 @@ export default function App() {
     application: JobApplication
   ): Promise<RejectionEmailRecord> => {
     const sentBy = currentAccount?.email || 'optimuntalent@gmail.com';
+    const relatedJob = jobPostings.find((j) => j.id === application.jobId);
+    const requiredThreshold = getJobMinMatchPercentage(relatedJob);
     const emailRecord = await sendProgrammedRejectionEmail(
       {
         candidateName: application.candidateName,
@@ -2192,7 +2205,8 @@ export default function App() {
       typeof application.matchPercentage === 'number'
         ? {
             matchPercentage: application.matchPercentage,
-            autoRejected: application.matchPercentage < MINIMUM_ADVANCE_PERCENTAGE,
+            minMatchPercentage: requiredThreshold,
+            autoRejected: application.matchPercentage < requiredThreshold,
           }
         : undefined
     );
@@ -2223,7 +2237,8 @@ export default function App() {
     );
     const evalResult = evaluateCandidateEligibility(candCv, job);
     const evaluatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
-    const meetsMinimum = evalResult.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+    const requiredThreshold = evalResult.requiredMatchPercentage;
+    const meetsMinimum = evalResult.meetsThreshold;
 
     if (meetsMinimum) {
       const previousStage = application.status;
@@ -2236,7 +2251,7 @@ export default function App() {
         status: nextStatus,
         matchPercentage: evalResult.matchPercentage,
         autoDecision: 'Aprobado para Avanzar',
-        autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (≥ ${MINIMUM_ADVANCE_PERCENTAGE}%). Plataforma aprobó el avance en etapa ${nextStatus}.`,
+        autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (≥ ${requiredThreshold}%). Plataforma aprobó el avance en etapa ${nextStatus}.`,
         evaluatedAt,
       };
       setJobApplications((prev) =>
@@ -2263,8 +2278,12 @@ export default function App() {
         jobTitle: job.title,
         companyName: job.companyName,
       },
-      'Evaluador Automático Optimum Talent (Regla 70%)',
-      { matchPercentage: evalResult.matchPercentage, autoRejected: true }
+      `Evaluador Automático Optimum Talent (Regla ${requiredThreshold}%)`,
+      {
+        matchPercentage: evalResult.matchPercentage,
+        minMatchPercentage: requiredThreshold,
+        autoRejected: true,
+      }
     );
 
     const discardedApp: JobApplication = {
@@ -2272,7 +2291,7 @@ export default function App() {
       status: 'Descartado',
       matchPercentage: evalResult.matchPercentage,
       autoDecision: 'Descartado Automáticamente',
-      autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo del ${MINIMUM_ADVANCE_PERCENTAGE}%). Descartado automáticamente con envío de correo programado.`,
+      autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo del ${requiredThreshold}%). Descartado automáticamente con envío de correo programado.`,
       evaluatedAt,
       rejectionEmail: emailRecord,
     };
@@ -2301,6 +2320,7 @@ export default function App() {
     let approvedCount = 0;
     let discardedCount = 0;
     const evaluatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    const requiredThreshold = getJobMinMatchPercentage(job);
 
     for (const app of targetApps) {
       const candCv = resolveCandidateCv(
@@ -2310,7 +2330,7 @@ export default function App() {
         app.candidateCity
       );
       const evalResult = evaluateCandidateEligibility(candCv, job);
-      const meetsMinimum = evalResult.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+      const meetsMinimum = evalResult.meetsThreshold;
 
       if (meetsMinimum) {
         const previousStage = app.status;
@@ -2322,7 +2342,7 @@ export default function App() {
           status: nextStatus,
           matchPercentage: evalResult.matchPercentage,
           autoDecision: 'Aprobado para Avanzar',
-          autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (≥ ${MINIMUM_ADVANCE_PERCENTAGE}%). Plataforma aprobó el avance a ${nextStatus}.`,
+          autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (≥ ${requiredThreshold}%). Plataforma aprobó el avance a ${nextStatus}.`,
           evaluatedAt,
         };
         updatesMap.set(app.id, updatedApp);
@@ -2342,8 +2362,12 @@ export default function App() {
             jobTitle: job.title,
             companyName: job.companyName,
           },
-          'Evaluador Automático Optimum Talent (Regla 70%)',
-          { matchPercentage: evalResult.matchPercentage, autoRejected: true }
+          `Evaluador Automático Optimum Talent (Regla ${requiredThreshold}%)`,
+          {
+            matchPercentage: evalResult.matchPercentage,
+            minMatchPercentage: requiredThreshold,
+            autoRejected: true,
+          }
         );
         discardedCount += 1;
         updatesMap.set(app.id, {
@@ -2351,7 +2375,7 @@ export default function App() {
           status: 'Descartado',
           matchPercentage: evalResult.matchPercentage,
           autoDecision: 'Descartado Automáticamente',
-          autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo del ${MINIMUM_ADVANCE_PERCENTAGE}%). Descartado automáticamente con correo programado enviado.`,
+          autoDecisionNote: `Cumplimiento del ${evalResult.matchPercentage}% (inferior al mínimo del ${requiredThreshold}%). Descartado automáticamente con correo programado enviado.`,
           evaluatedAt,
           rejectionEmail: emailRecord,
         });

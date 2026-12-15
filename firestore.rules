@@ -239,12 +239,14 @@ service cloud.firestore {
         isOptStr(data, 'description', 4000) &&
         data.requirements is map &&
         data.requirements.keys().hasAll(['minEducationLevel', 'minExperienceYears', 'requiredSkills']) &&
-        data.requirements.keys().hasOnly(['minEducationLevel', 'minExperienceYears', 'requiredSkills', 'additionalNotes']) &&
+        data.requirements.keys().hasOnly(['minEducationLevel', 'minExperienceYears', 'requiredSkills', 'mainFunctions', 'minMatchPercentage', 'additionalNotes']) &&
         data.requirements.minEducationLevel in ['Estudios Universitarios', 'Bachiller', 'Secundaria', 'Primaria'] &&
         (data.requirements.minExperienceYears is int || data.requirements.minExperienceYears is float) &&
         data.requirements.minExperienceYears >= 0 &&
         data.requirements.minExperienceYears <= 60 &&
         isValidStringList(data.requirements.requiredSkills, 25, 100) &&
+        (!('mainFunctions' in data.requirements) || isValidStringList(data.requirements.mainFunctions, 25, 240)) &&
+        (!('minMatchPercentage' in data.requirements) || ((data.requirements.minMatchPercentage is int || data.requirements.minMatchPercentage is float) && data.requirements.minMatchPercentage >= 0 && data.requirements.minMatchPercentage <= 100)) &&
         isOptStr(data.requirements, 'additionalNotes', 1000) &&
         data.status in ['Publicada', 'Pendiente de Aprobación', 'Rechazada', 'Cerrada'] &&
         data.createdByRole in ['master', 'company', 'candidate'] &&

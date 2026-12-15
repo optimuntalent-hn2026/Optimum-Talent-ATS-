@@ -248,6 +248,7 @@ export interface WorkExperienceItem {
   endDate: string;
   isCurrent: boolean;
   responsibilities: string;
+  mainFunctions?: string[];
   exitReason: string;
   lastSalary: string;
 }
@@ -321,6 +322,8 @@ export interface JobPosting {
     minEducationLevel: EducationLevel;
     minExperienceYears: number;
     requiredSkills: string[];
+    mainFunctions?: string[];
+    minMatchPercentage?: number;
     additionalNotes?: string;
   };
   status: JobPostingStatus;

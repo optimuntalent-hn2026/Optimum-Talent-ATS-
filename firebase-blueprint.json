@@ -386,7 +386,7 @@
         },
         "requirements": {
           "type": "object",
-          "description": "Minimum education, experience years, and required skills."
+          "description": "Minimum education, title-related experience years, required skills, one-by-one main functions, and optional minMatchPercentage (0-100, default 70)."
         },
         "status": {
           "type": "string",

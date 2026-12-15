@@ -36,6 +36,7 @@ import { EmploymentApplicationModal } from '../EmploymentApplicationModal';
 import { downloadEmploymentApplicationPdf } from '../../utils/employmentApplicationPdf';
 import {
   evaluateCandidateEligibility,
+  getJobMinMatchPercentage,
   MINIMUM_ADVANCE_PERCENTAGE,
 } from './VacanciesPortalSection';
 
@@ -110,7 +111,7 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
   const eligibleVacanciesCount = useMemo(
     () =>
       availableNewVacancies.filter(
-        (j) => evaluateCandidateEligibility(candidateCv, j).matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE
+        (j) => evaluateCandidateEligibility(candidateCv, j).meetsThreshold
       ).length,
     [availableNewVacancies, candidateCv]
   );
@@ -134,6 +135,7 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
     job: JobPosting,
     completedForm: EmploymentApplicationFormData
   ) => {
+    const jobMinPct = getJobMinMatchPercentage(job);
     setApplyingJobId(job.id);
     const created = await onApplyToJob(job, completedForm);
     setApplyingJobId(null);
@@ -144,7 +146,7 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
     if (created.status === 'Descartado') {
       setFeedback({
         type: 'warning',
-        message: `Solicitud RHR-01 enviada. Tu postulación a "${job.title}" obtuvo ${created.matchPercentage}% de requisitos (mínimo ${MINIMUM_ADVANCE_PERCENTAGE}%). La plataforma descartó automáticamente la postulación y envió el correo programado a ${created.candidateEmail}.`,
+        message: `Solicitud RHR-01 enviada. Tu postulación a "${job.title}" obtuvo ${created.matchPercentage}% de requisitos (mínimo ${jobMinPct}%). La plataforma descartó automáticamente la postulación y envió el correo programado a ${created.candidateEmail}.`,
       });
     } else {
       setFeedback({
@@ -227,7 +229,7 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
             {availableNewVacancies.length}
           </div>
           <div className="text-xs font-medium text-[#0F7E8E] mt-1">
-            {eligibleVacanciesCount} con ≥{MINIMUM_ADVANCE_PERCENTAGE}% compatibilidad según tu CV
+            {eligibleVacanciesCount} con cumplimiento apto según tu CV
           </div>
         </div>
       </div>
@@ -528,17 +530,21 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {typeof app.matchPercentage === 'number' && (
+                        {typeof app.matchPercentage === 'number' && (() => {
+                          const appJob = publishedJobs.find((j) => j.id === app.jobId);
+                          const appMinPct = getJobMinMatchPercentage(appJob);
+                          return (
                           <span
                             className={`px-2.5 py-1 rounded border font-mono text-[11px] font-bold ${
-                              app.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE
+                              app.matchPercentage >= appMinPct
                                 ? 'bg-[#F0FDF4] text-[#15803D] border-emerald-200'
                                 : 'bg-rose-50 text-rose-700 border-rose-200'
                             }`}
                           >
                             {app.matchPercentage}% Requisitos
                           </span>
-                        )}
+                          );
+                        })()}
                         <span
                           className={`px-2.5 py-1 rounded border font-mono text-[11px] font-semibold ${
                             isDiscarded
@@ -652,7 +658,7 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
                   Nuevas Plazas Vacantes a las que Puedes Aplicar ({availableNewVacancies.length})
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Evaluación automática según tu CV (mínimo {MINIMUM_ADVANCE_PERCENTAGE}% para aprobar avance)
+                  Evaluación automática según tu CV y el porcentaje mínimo de cada plaza (por defecto {MINIMUM_ADVANCE_PERCENTAGE}%)
                 </p>
               </div>
             </div>
@@ -674,7 +680,8 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
             <div className="divide-y divide-slate-200">
               {availableNewVacancies.map((job) => {
                 const evalRes = evaluateCandidateEligibility(candidateCv, job);
-                const meets70 = evalRes.matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+                const jobMinPct = evalRes.requiredMatchPercentage;
+                const meetsThreshold = evalRes.meetsThreshold;
                 const compLogo = getCompanyLogo(job.companyName);
                 const isApplying = applyingJobId === job.id;
 
@@ -700,12 +707,12 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded border font-mono text-[11px] font-bold ${
-                              meets70
+                              meetsThreshold
                                 ? 'bg-[#F0FDF4] text-[#15803D] border-emerald-200'
                                 : 'bg-amber-50 text-amber-800 border-amber-200'
                             }`}
                           >
-                            {evalRes.matchPercentage}% Ajuste con tu CV ({meets70 ? 'Apto ≥70%' : 'Bajo 70%'})
+                            {evalRes.matchPercentage}% Ajuste con tu CV ({meetsThreshold ? `Apto ≥${jobMinPct}%` : `Bajo ${jobMinPct}%`})
                           </span>
                         </div>
                         <div className="text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -722,14 +729,33 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
                         </div>
                         <div className="text-slate-500">
                           <strong>Requisitos:</strong> {job.requirements.minEducationLevel} ·{' '}
-                          {job.requirements.minExperienceYears} año(s) exp. ·{' '}
-                          {job.requirements.requiredSkills.join(', ') || 'Sin requisitos específicos'}
+                          {job.requirements.minExperienceYears} año(s) exp. afín al título (tu CV:{' '}
+                          <span
+                            className={
+                              evalRes.experienceMet
+                                ? 'font-semibold text-[#15803D]'
+                                : 'font-semibold text-red-600'
+                            }
+                          >
+                            {evalRes.relatedExperienceLabel}
+                          </span>
+                          ) · {job.requirements.requiredSkills.join(', ') || 'Sin requisitos específicos'} ·{' '}
+                          <span className="font-mono font-semibold text-[#0C336B]">
+                            Mínimo {jobMinPct}%
+                          </span>
                         </div>
+                        {job.requirements.mainFunctions &&
+                          job.requirements.mainFunctions.length > 0 && (
+                            <div className="text-[11px] text-slate-600">
+                              <strong>Funciones principales:</strong>{' '}
+                              {job.requirements.mainFunctions.join(' · ')}
+                            </div>
+                          )}
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {!meets70 && (
+                      {!meetsThreshold && (
                         <button
                           type="button"
                           onClick={onOpenCvEditor}
@@ -744,7 +770,7 @@ export const CandidateNotificationsSection: React.FC<CandidateNotificationsSecti
                         disabled={isApplying}
                         onClick={() => setApplicationFormJob(job)}
                         className={`px-4 py-2 rounded-lg font-semibold transition-colors inline-flex items-center gap-1.5 disabled:opacity-60 ${
-                          meets70
+                          meetsThreshold
                             ? 'bg-[#0C336B] text-white hover:bg-[#0F7E8E]'
                             : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-50'
                         }`}

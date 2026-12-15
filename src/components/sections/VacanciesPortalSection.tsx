@@ -46,6 +46,12 @@ import {
   buildDefaultEmploymentForm,
   downloadEmploymentApplicationPdf,
 } from '../../utils/employmentApplicationPdf';
+import {
+  analyzeCandidateExperienceForJob,
+  calculateExperienceDuration,
+  getExperienceFunctionsList,
+  summarizeCvExperienceDurations,
+} from '../../utils/experienceDuration';
 
 const PROCESS_STAGES: ApplicationStage[] = [
   'Postulado',
@@ -57,6 +63,14 @@ const PROCESS_STAGES: ApplicationStage[] = [
 ];
 
 export const MINIMUM_ADVANCE_PERCENTAGE = 70;
+
+export function getJobMinMatchPercentage(job?: JobPosting | null): number {
+  const raw = job?.requirements?.minMatchPercentage;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.min(100, Math.max(0, Math.round(raw)));
+  }
+  return MINIMUM_ADVANCE_PERCENTAGE;
+}
 
 interface VacanciesPortalSectionProps {
   currentAccount: ProvisionedAccount;
@@ -109,30 +123,7 @@ function normalizeText(value: string): string {
 }
 
 export function computeCandidateExperienceYears(cv: CandidateCvData): number {
-  let totalMonths = 0;
-  const now = new Date();
-
-  cv.experiences.forEach((exp) => {
-    const hasContent = exp.company.trim() || exp.position.trim();
-    if (!hasContent) return;
-
-    if (exp.startDate) {
-      const start = new Date(exp.startDate);
-      const end = exp.isCurrent || !exp.endDate ? now : new Date(exp.endDate);
-      if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end >= start) {
-        const months =
-          (end.getFullYear() - start.getFullYear()) * 12 +
-          (end.getMonth() - start.getMonth()) +
-          1;
-        totalMonths += Math.max(1, months);
-        return;
-      }
-    }
-    // Fallback if dates weren't filled yet on an active experience entry
-    totalMonths += 6;
-  });
-
-  return Math.round((totalMonths / 12) * 10) / 10;
+  return summarizeCvExperienceDurations(cv.experiences).totalDecimalYears;
 }
 
 export function getCandidateHighestEducation(cv: CandidateCvData): {
@@ -161,8 +152,10 @@ export function evaluateCandidateEligibility(cv: CandidateCvData, job: JobPostin
   const requiredEduRank = EDUCATION_RANK[job.requirements.minEducationLevel];
   const educationMet = candidateEduRank >= requiredEduRank;
 
-  const candidateExperienceYears = computeCandidateExperienceYears(cv);
-  const experienceMet = candidateExperienceYears >= job.requirements.minExperienceYears;
+  const experienceAnalysis = analyzeCandidateExperienceForJob(cv, job);
+  const candidateExperienceYears = experienceAnalysis.relatedDecimalYears;
+  const totalExperienceYears = experienceAnalysis.totalDecimalYears;
+  const experienceMet = experienceAnalysis.experienceMet;
 
   const candidateSkillsRaw = cv.technicalSkills
     .map((s) => s.name.trim())
@@ -187,7 +180,7 @@ export function evaluateCandidateEligibility(cv: CandidateCvData, job: JobPostin
 
   const skillsMet = missingSkills.length === 0;
 
-  // Weighted requirement compliance percentage (30% Education, 35% Experience, 35% Technical Skills)
+  // Weighted requirement compliance percentage (30% Education, 35% Title-Related Experience, 35% Technical Skills)
   const eduPoints = educationMet
     ? 30
     : candidateEduRank > 0
@@ -210,12 +203,14 @@ export function evaluateCandidateEligibility(cv: CandidateCvData, job: JobPostin
       : Math.round((matchedSkills.length / activeRequiredSkillsCount) * 35);
 
   const matchPercentage = Math.min(100, Math.max(0, eduPoints + expPoints + skillPoints));
-  const meetsThreshold = matchPercentage >= MINIMUM_ADVANCE_PERCENTAGE;
+  const requiredMatchPercentage = getJobMinMatchPercentage(job);
+  const meetsThreshold = matchPercentage >= requiredMatchPercentage;
   const eligible = meetsThreshold;
 
   return {
     eligible,
     meetsThreshold,
+    requiredMatchPercentage,
     matchPercentage,
     breakdown: {
       eduPoints,
@@ -225,6 +220,10 @@ export function evaluateCandidateEligibility(cv: CandidateCvData, job: JobPostin
     highestEducationLabel,
     educationMet,
     candidateExperienceYears,
+    totalExperienceYears,
+    relatedExperienceLabel: experienceAnalysis.relatedLabel,
+    totalExperienceLabel: experienceAnalysis.totalLabel,
+    experienceAnalysis,
     experienceMet,
     matchedSkills,
     missingSkills,
@@ -274,6 +273,11 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
     useState<EducationLevel>('Estudios Universitarios');
   const [minExperienceYears, setMinExperienceYears] = useState<number>(2);
   const [skillsInput, setSkillsInput] = useState('Power BI, SQL Server, Excel');
+  const [mainFunctions, setMainFunctions] = useState<string[]>([]);
+  const [newFunctionInput, setNewFunctionInput] = useState('');
+  const [minMatchPercentage, setMinMatchPercentage] = useState<number>(
+    MINIMUM_ADVANCE_PERCENTAGE
+  );
   const [additionalNotes, setAdditionalNotes] = useState('');
 
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -338,6 +342,9 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
     setMinEducationLevel('Estudios Universitarios');
     setMinExperienceYears(2);
     setSkillsInput('');
+    setMainFunctions([]);
+    setNewFunctionInput('');
+    setMinMatchPercentage(MINIMUM_ADVANCE_PERCENTAGE);
     setAdditionalNotes('');
   };
 
@@ -359,8 +366,28 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
     setMinEducationLevel(job.requirements.minEducationLevel);
     setMinExperienceYears(job.requirements.minExperienceYears);
     setSkillsInput(job.requirements.requiredSkills.join(', '));
+    setMainFunctions(
+      Array.isArray(job.requirements.mainFunctions) ? [...job.requirements.mainFunctions] : []
+    );
+    setNewFunctionInput('');
+    setMinMatchPercentage(getJobMinMatchPercentage(job));
     setAdditionalNotes(job.requirements.additionalNotes || '');
     setShowCreateForm(true);
+  };
+
+  const handleAddMainFunction = () => {
+    const trimmed = newFunctionInput.trim();
+    if (!trimmed) return;
+    setMainFunctions((prev) => [...prev, trimmed]);
+    setNewFunctionInput('');
+  };
+
+  const handleUpdateMainFunction = (idx: number, value: string) => {
+    setMainFunctions((prev) => prev.map((item, i) => (i === idx ? value : item)));
+  };
+
+  const handleRemoveMainFunction = (idx: number) => {
+    setMainFunctions((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleSaveJob = (e: React.FormEvent) => {
@@ -369,6 +396,13 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const cleanedMainFunctions = [
+      ...mainFunctions.map((fn) => fn.trim()).filter(Boolean),
+      ...(newFunctionInput.trim() ? [newFunctionInput.trim()] : []),
+    ];
+    const normalizedMinMatch = Number.isFinite(Number(minMatchPercentage))
+      ? Math.min(100, Math.max(0, Math.round(Number(minMatchPercentage))))
+      : MINIMUM_ADVANCE_PERCENTAGE;
 
     const payload = {
       title: title.trim(),
@@ -385,6 +419,8 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
         minEducationLevel,
         minExperienceYears: Math.max(0, Number(minExperienceYears) || 0),
         requiredSkills: parsedSkills,
+        mainFunctions: cleanedMainFunctions,
+        minMatchPercentage: normalizedMinMatch,
         additionalNotes: additionalNotes.trim(),
       },
     };
@@ -493,7 +529,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
               Plazas Publicadas en Optimum Talent
             </h2>
             <p className="text-xs text-slate-600">
-              La plataforma evalúa automáticamente el porcentaje de cumplimiento de tu CV frente a los requisitos de cada plaza. Se requiere un mínimo de <strong>{MINIMUM_ADVANCE_PERCENTAGE}%</strong> para aprobar tu avance; las postulaciones por debajo del 70% se descartan automáticamente con notificación por correo.
+              La plataforma evalúa automáticamente el porcentaje de cumplimiento de tu CV frente a los requisitos de cada plaza (por defecto <strong>{MINIMUM_ADVANCE_PERCENTAGE}%</strong> o el porcentaje configurado por la empresa). Las postulaciones por debajo del mínimo configurado se descartan automáticamente con notificación por correo.
             </p>
           </div>
 
@@ -566,7 +602,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                 className="accent-[#0F7E8E] w-4 h-4"
               />
               <span className="font-semibold text-[#0C336B]">
-                Solo plazas ≥ 70% ({publishedCandidateJobs.filter((j) => evaluateCandidateEligibility(candidateCv, j).meetsThreshold).length})
+                Solo plazas aptas ({publishedCandidateJobs.filter((j) => evaluateCandidateEligibility(candidateCv, j).meetsThreshold).length})
               </span>
             </label>
           </div>
@@ -635,18 +671,23 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                             : 'bg-red-50 text-red-700 border-red-200'
                         }`}
                       >
-                        {check.matchPercentage}% · {check.meetsThreshold ? 'Apto (≥70%)' : 'Bajo 70%'}
+                        {check.matchPercentage}% · {check.meetsThreshold ? `Apto (≥${check.requiredMatchPercentage}%)` : `Bajo ${check.requiredMatchPercentage}%`}
                       </span>
                     </div>
                   </div>
 
-                  <p className="text-xs text-slate-600 leading-relaxed">{job.description}</p>
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-[#0F7E8E]">
+                      Objetivo del Puesto
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">{job.description}</p>
+                  </div>
 
                   {/* Main Requirements Checklist + Match Percentage Bar */}
                   <div className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-[#0C336B]">
-                        Cumplimiento de Requisitos (Mínimo {MINIMUM_ADVANCE_PERCENTAGE}%):
+                        Cumplimiento de Requisitos (Mínimo {check.requiredMatchPercentage}%):
                       </span>
                       <span
                         className={`font-mono font-bold ${
@@ -693,16 +734,19 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                           <XCircle className="w-4 h-4 text-red-600 shrink-0" />
                         )}
                         <span className="text-slate-700">
-                          Experiencia mínima:{' '}
+                          Exp. mínima relacionada al puesto:{' '}
                           <strong>{job.requirements.minExperienceYears} año(s)</strong>
                         </span>
                       </div>
                       <span
-                        className={`font-mono text-[11px] ${
+                        className={`font-mono text-[11px] text-right ${
                           check.experienceMet ? 'text-[#16A34A]' : 'text-red-600'
                         }`}
                       >
-                        Tu CV: {check.candidateExperienceYears} años
+                        Afín: {check.relatedExperienceLabel}
+                        {check.totalExperienceYears > check.candidateExperienceYears
+                          ? ` (Total CV: ${check.totalExperienceYears}a)`
+                          : ''}
                       </span>
                     </div>
 
@@ -726,6 +770,19 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                         )}
                       </div>
                     )}
+
+                    {job.requirements.mainFunctions && job.requirements.mainFunctions.length > 0 && (
+                      <div className="pt-2 border-t border-slate-200 space-y-1">
+                        <div className="font-semibold text-[#0C336B]">
+                          Funciones Principales del Puesto:
+                        </div>
+                        <ul className="list-disc list-inside space-y-0.5 text-slate-600">
+                          {job.requirements.mainFunctions.map((fn, idx) => (
+                            <li key={`${job.id}-fn-${idx}`}>{fn}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -738,7 +795,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                           <span>
                             Descartado
                             {typeof alreadyApplied.matchPercentage === 'number'
-                              ? ` · Cumplimiento ${alreadyApplied.matchPercentage}% (Mín. ${MINIMUM_ADVANCE_PERCENTAGE}%)`
+                              ? ` · Cumplimiento ${alreadyApplied.matchPercentage}% (Mín. ${check.requiredMatchPercentage}%)`
                               : ' · No seleccionado en esta ocasión'}
                           </span>
                           <span className="font-mono text-[11px] text-slate-500">
@@ -919,7 +976,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                     <div className="w-full space-y-2">
                       {!check.meetsThreshold && (
                         <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
-                          Tu cumplimiento actual es de <strong>{check.matchPercentage}%</strong> (mínimo requerido para avanzar: <strong>{MINIMUM_ADVANCE_PERCENTAGE}%</strong>). Si aplicas sin actualizar tu CV, la plataforma descartará la postulación automáticamente y enviará el mensaje programado.
+                          Tu cumplimiento actual es de <strong>{check.matchPercentage}%</strong> (mínimo requerido para avanzar: <strong>{check.requiredMatchPercentage}%</strong>). Si aplicas sin actualizar tu CV, la plataforma descartará la postulación automáticamente y enviará el mensaje programado.
                         </div>
                       )}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -940,7 +997,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                           )}
                           {check.meetsThreshold
                             ? `Aplicar y Completar Solicitud RHR-01 (${check.matchPercentage}% · Apto)`
-                            : `Completar Solicitud RHR-01 (${check.matchPercentage}% · Evaluar 70%)`}
+                            : `Completar Solicitud RHR-01 (${check.matchPercentage}% · Evaluar ${check.requiredMatchPercentage}%)`}
                         </button>
                         {!check.meetsThreshold && onOpenCvEditor && (
                           <button
@@ -970,17 +1027,18 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
             onCancel={() => setApplicationFormJob(null)}
             onSubmit={async (completedForm) => {
               const targetJob = applicationFormJob;
+              const targetMinPct = getJobMinMatchPercentage(targetJob);
               setApplyingJobId(targetJob.id);
               const result = await onApplyToJob(targetJob, completedForm);
               setApplyingJobId(null);
               setApplicationFormJob(null);
               if (result?.status === 'Descartado') {
                 setFeedback(
-                  `Solicitud de Empleo RHR-01 registrada y evaluada (${result.matchPercentage}% de requisitos, menor al mínimo de ${MINIMUM_ADVANCE_PERCENTAGE}%). La plataforma descartó automáticamente la postulación para "${targetJob.title}" y envió el mensaje programado a ${result.candidateEmail}.`
+                  `Solicitud de Empleo RHR-01 registrada y evaluada (${result.matchPercentage}% de requisitos, menor al mínimo de ${targetMinPct}%). La plataforma descartó automáticamente la postulación para "${targetJob.title}" y envió el mensaje programado a ${result.candidateEmail}.`
                 );
               } else if (result) {
                 setFeedback(
-                  `¡Solicitud de Empleo RHR-01 enviada y avance aprobado! Cumpliste con el ${result.matchPercentage}% de los requisitos (mínimo ${MINIMUM_ADVANCE_PERCENTAGE}%) para "${targetJob.title}" y avanzaste a "${result.status}".`
+                  `¡Solicitud de Empleo RHR-01 enviada y avance aprobado! Cumpliste con el ${result.matchPercentage}% de los requisitos (mínimo ${targetMinPct}%) para "${targetJob.title}" y avanzaste a "${result.status}".`
                 );
               }
             }}
@@ -1209,26 +1267,26 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
 
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
-                Descripción de la Oportunidad *
+                Objetivo del Puesto *
               </label>
               <textarea
                 rows={2}
                 required
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe el objetivo del puesto y las funciones principales..."
+                placeholder="Describe el objetivo general del puesto y su propósito en la empresa"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
 
             {/* Requisitos Principales Box */}
-            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-3">
+            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-4">
               <div className="font-bold text-[#0C336B] flex items-center gap-2">
                 <GraduationCap className="w-4 h-4 text-[#0F7E8E]" />
                 Requisitos Principales Obligatorios (Filtro automático para Candidatos)
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
                     Formación Académica Mínima
@@ -1247,7 +1305,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Experiencia Mínima (Años)
+                    Experiencia mínima
                   </label>
                   <input
                     type="number"
@@ -1271,6 +1329,96 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   />
                 </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Porcentaje Mínimo de Cumplimiento del Perfil (%)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={minMatchPercentage}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setMinMatchPercentage(
+                          Number.isNaN(val) ? 0 : Math.min(100, Math.max(0, val))
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono font-bold text-[#0C336B]"
+                    />
+                    <span className="text-xs font-mono font-semibold text-[#0F7E8E] shrink-0">
+                      Default: {MINIMUM_ADVANCE_PERCENTAGE}%
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Define el puntaje mínimo que debe cumplir el candidato para avanzar automáticamente (por defecto {MINIMUM_ADVANCE_PERCENTAGE}%).
+                  </p>
+                </div>
+              </div>
+
+              {/* Funciones Principales una por una */}
+              <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block font-semibold text-[#0C336B]">
+                    Funciones Principales del Puesto (agregar una por una)
+                  </label>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {mainFunctions.length} función(es) agregada(s)
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={newFunctionInput}
+                    onChange={(e) => setNewFunctionInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddMainFunction();
+                      }
+                    }}
+                    placeholder="Ej. Elaborar conciliaciones contables y cierres fiscales mensuales"
+                    className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddMainFunction}
+                    className="px-3.5 py-2 rounded-lg bg-[#0F7E8E] text-white font-semibold hover:bg-[#0C336B] transition-colors inline-flex items-center justify-center gap-1.5 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Agregar Función
+                  </button>
+                </div>
+
+                {mainFunctions.length > 0 && (
+                  <div className="space-y-2">
+                    {mainFunctions.map((fn, idx) => (
+                      <div key={`main-fn-${idx}`} className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded-md bg-white border border-slate-200 text-[11px] font-mono font-bold text-[#0C336B] flex items-center justify-center shrink-0">
+                          {idx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          value={fn}
+                          onChange={(e) => handleUpdateMainFunction(idx, e.target.value)}
+                          className="flex-1 px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMainFunction(idx)}
+                          title="Quitar función"
+                          className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1336,10 +1484,22 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                     <span className="font-mono">{job.createdByEmail}</span>
                   </div>
                   <div className="text-slate-700 pt-1">
-                    <strong>Requisitos principales:</strong> {job.requirements.minEducationLevel} ·{' '}
-                    {job.requirements.minExperienceYears} año(s) exp. ·{' '}
-                    {job.requirements.requiredSkills.join(', ') || 'Sin skills específicos'}
+                    <strong>Objetivo del puesto:</strong> {job.description}
                   </div>
+                  <div className="text-slate-700">
+                    <strong>Requisitos principales:</strong> {job.requirements.minEducationLevel} ·{' '}
+                    {job.requirements.minExperienceYears} año(s) exp. afín al título ·{' '}
+                    {job.requirements.requiredSkills.join(', ') || 'Sin skills específicos'} ·{' '}
+                    <span className="font-mono font-semibold text-[#0C336B]">
+                      Cumplimiento mín.: {getJobMinMatchPercentage(job)}%
+                    </span>
+                  </div>
+                  {job.requirements.mainFunctions && job.requirements.mainFunctions.length > 0 && (
+                    <div className="text-slate-600">
+                      <strong>Funciones principales ({job.requirements.mainFunctions.length}):</strong>{' '}
+                      {job.requirements.mainFunctions.join(' · ')}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1380,12 +1540,14 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
       )}
 
       {/* APPLICANTS INSPECTOR DRAWER/CARD */}
-      {viewingApplicantsJob && (
+      {viewingApplicantsJob && (() => {
+        const viewedJobThreshold = getJobMinMatchPercentage(viewingApplicantsJob);
+        return (
         <section className="bg-white border border-[#0F7E8E] rounded-xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
             <div>
               <div className="text-xs font-semibold text-[#0F7E8E]">
-                Seguimiento por Etapas &amp; Evaluación Automática (Mínimo {MINIMUM_ADVANCE_PERCENTAGE}%) · {applicantsForViewedJob.length} postulante(s)
+                Seguimiento por Etapas &amp; Evaluación Automática (Mínimo {viewedJobThreshold}%) · {applicantsForViewedJob.length} postulante(s)
               </div>
               <h3 className="font-display font-bold text-base text-[#0C336B]">
                 {viewingApplicantsJob.title} · {viewingApplicantsJob.companyName}
@@ -1401,7 +1563,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                     const summary = await onAutoEvaluateJobApplicants(viewingApplicantsJob);
                     setAutoEvaluatingAll(false);
                     setFeedback(
-                      `Evaluación automática completada (Regla ${MINIMUM_ADVANCE_PERCENTAGE}%): ${summary.approvedCount} candidato(s) aprobado(s) para avanzar y ${summary.discardedCount} descartado(s) automáticamente con envío de correo programado.`
+                      `Evaluación automática completada (Regla ${viewedJobThreshold}%): ${summary.approvedCount} candidato(s) aprobado(s) para avanzar y ${summary.discardedCount} descartado(s) automáticamente con envío de correo programado.`
                     );
                   }}
                   className="px-3.5 py-2 rounded-lg bg-[#0C336B] text-white text-xs font-semibold hover:bg-[#0F7E8E] transition-colors inline-flex items-center gap-1.5 disabled:opacity-60"
@@ -1411,7 +1573,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                   ) : (
                     <ShieldCheck className="w-3.5 h-3.5 text-[#EAB021]" />
                   )}
-                  Evaluar Automáticamente (Mín. 70%)
+                  Evaluar Automáticamente (Mín. {viewedJobThreshold}%)
                 </button>
               )}
               <button
@@ -1457,7 +1619,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                   typeof app.matchPercentage === 'number'
                     ? app.matchPercentage
                     : liveEval.matchPercentage;
-                const meets70 = pct >= MINIMUM_ADVANCE_PERCENTAGE;
+                const meetsThreshold = pct >= viewedJobThreshold;
 
                 const candInitials = (candCv.general.fullName || app.candidateName)
                   .split(/\s+/)
@@ -1497,12 +1659,12 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold ${
-                                meets70
+                                meetsThreshold
                                   ? 'bg-[#F0FDF4] text-[#16A34A] border-emerald-200'
                                   : 'bg-red-50 text-red-700 border-red-200'
                               }`}
                             >
-                              {pct}% Requisitos ({meets70 ? 'Aprobado ≥70%' : 'Bajo 70%'})
+                              {pct}% Requisitos ({meetsThreshold ? `Aprobado ≥${viewedJobThreshold}%` : `Bajo ${viewedJobThreshold}%`})
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
@@ -1523,9 +1685,11 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                             <span className="font-mono">{app.appliedAt}</span>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-1">
-                            Desglose: Formación <strong>{liveEval.breakdown.eduPoints}/30%</strong> · Experiencia{' '}
-                            <strong>{liveEval.breakdown.expPoints}/35%</strong> · Conocimientos{' '}
-                            <strong>{liveEval.breakdown.skillPoints}/35%</strong>
+                            Desglose: Formación <strong>{liveEval.breakdown.eduPoints}/30%</strong> · Exp. afín al título{' '}
+                            <strong>
+                              {liveEval.relatedExperienceLabel} ({liveEval.experienceMet ? 'Cumple' : 'No cumple'} mín. {viewingApplicantsJob.requirements.minExperienceYears}a · {liveEval.breakdown.expPoints}/35%)
+                            </strong>{' '}
+                            · Conocimientos <strong>{liveEval.breakdown.skillPoints}/35%</strong>
                           </div>
                           {app.autoDecisionNote && (
                             <div
@@ -1584,7 +1748,7 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                           )}
                           Descargar Solicitud PDF
                         </button>
-                        {!isDiscarded && onAutoEvaluateSingleApplication && (app.status === 'Postulado' || !meets70) && (
+                        {!isDiscarded && onAutoEvaluateSingleApplication && (app.status === 'Postulado' || !meetsThreshold) && (
                           <button
                             type="button"
                             disabled={autoEvaluatingAppId === app.id}
@@ -1598,11 +1762,11 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                               if (updated.status === 'Descartado') {
                                 setPreviewEmailAppId(app.id);
                                 setFeedback(
-                                  `${app.candidateName} obtuvo ${updated.matchPercentage}% (<70%). Descartado automáticamente y correo programado enviado a ${updated.candidateEmail}.`
+                                  `${app.candidateName} obtuvo ${updated.matchPercentage}% (<${viewedJobThreshold}%). Descartado automáticamente y correo programado enviado a ${updated.candidateEmail}.`
                                 );
                               } else {
                                 setFeedback(
-                                  `${app.candidateName} cumple con el ${updated.matchPercentage}% (≥70%). Aprobado automáticamente a "${updated.status}". Notificación enviada por Plataforma, Correo y WhatsApp.`
+                                  `${app.candidateName} cumple con el ${updated.matchPercentage}% (≥${viewedJobThreshold}%). Aprobado automáticamente a "${updated.status}". Notificación enviada por Plataforma, Correo y WhatsApp.`
                                 );
                               }
                             }}
@@ -1613,11 +1777,13 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                             ) : (
                               <ShieldCheck className="w-3.5 h-3.5 text-[#EAB021]" />
                             )}
-                            {meets70 ? 'Validar 70% y Avanzar' : 'Descartar por <70% y Enviar Correo'}
+                            {meetsThreshold
+                              ? `Validar ${viewedJobThreshold}% y Avanzar`
+                              : `Descartar por <${viewedJobThreshold}% y Enviar Correo`}
                           </button>
                         )}
 
-                        {!isDiscarded && nextStage && meets70 && (
+                        {!isDiscarded && nextStage && meetsThreshold && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1637,9 +1803,9 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                           </button>
                         )}
 
-                        {!isDiscarded && nextStage && !meets70 && (
+                        {!isDiscarded && nextStage && !meetsThreshold && (
                           <span className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700 font-semibold">
-                            Bloqueado para avanzar (&lt;70%)
+                            Bloqueado para avanzar (&lt;{viewedJobThreshold}%)
                           </span>
                         )}
 
@@ -1781,7 +1947,8 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
             </div>
           )}
         </section>
-      )}
+        );
+      })()}
 
       {/* VACANCY CATALOG */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1854,10 +2021,22 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                         {job.country} · {job.modality} · {job.salaryRange}
                       </div>
                       <div className="text-slate-700">
-                        <strong>Requisitos principales:</strong> {job.requirements.minEducationLevel}{' '}
-                        · {job.requirements.minExperienceYears} año(s) exp. · Skills:{' '}
-                        {job.requirements.requiredSkills.join(', ') || 'Abierto'}
+                        <strong>Objetivo del puesto:</strong> {job.description}
                       </div>
+                      <div className="text-slate-700">
+                        <strong>Requisitos principales:</strong> {job.requirements.minEducationLevel}{' '}
+                        · {job.requirements.minExperienceYears} año(s) exp. afín al título · Skills:{' '}
+                        {job.requirements.requiredSkills.join(', ') || 'Abierto'} ·{' '}
+                        <span className="font-mono font-semibold text-[#0C336B]">
+                          Mín. cumplimiento: {getJobMinMatchPercentage(job)}%
+                        </span>
+                      </div>
+                      {job.requirements.mainFunctions && job.requirements.mainFunctions.length > 0 && (
+                        <div className="text-slate-600">
+                          <strong>Funciones principales ({job.requirements.mainFunctions.length}):</strong>{' '}
+                          {job.requirements.mainFunctions.join(' · ')}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1965,7 +2144,8 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
         const filledEducation = cv.education.filter((ed) => ed.institution.trim() || ed.degreeTitle.trim());
         const filledSkills = cv.technicalSkills.filter((sk) => sk.name.trim());
         const filledRefs = cv.references.filter((r) => r.supervisorName.trim() || r.company.trim());
-        const meets70 = matchPct >= MINIMUM_ADVANCE_PERCENTAGE;
+        const requiredPct = evalSummary.requiredMatchPercentage;
+        const meetsThreshold = matchPct >= requiredPct;
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 overflow-y-auto">
@@ -1993,12 +2173,12 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                       </h3>
                       <span
                         className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold ${
-                          meets70
+                          meetsThreshold
                             ? 'bg-[#F0FDF4] text-[#15803D] border-emerald-200'
                             : 'bg-red-50 text-red-700 border-red-200'
                         }`}
                       >
-                        {matchPct}% Requisitos ({meets70 ? 'Apto ≥70%' : 'Bajo 70%'})
+                        {matchPct}% Requisitos ({meetsThreshold ? `Apto ≥${requiredPct}%` : `Bajo ${requiredPct}%`})
                       </span>
                       <span className="px-2 py-0.5 rounded border border-teal-200 bg-teal-50 text-[11px] font-semibold text-[#0F7E8E]">
                         Etapa: {application.status}
@@ -2052,9 +2232,18 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-slate-500">Experiencia Laboral</div>
-                  <div className="font-bold text-[#0C336B] mt-0.5">
-                    {evalSummary.candidateExperienceYears} año(s) ({evalSummary.breakdown.expPoints}/35%)
+                  <div className="text-slate-500">
+                    Exp. Relacionada a "{evalSummary.experienceAnalysis.jobTitle}"
+                  </div>
+                  <div
+                    className={`font-bold mt-0.5 ${
+                      evalSummary.experienceMet ? 'text-[#15803D]' : 'text-red-700'
+                    }`}
+                  >
+                    {evalSummary.relatedExperienceLabel} ({evalSummary.experienceMet ? 'Cumple' : 'No cumple'} mín. {evalSummary.experienceAnalysis.minRequiredYears}a · {evalSummary.breakdown.expPoints}/35%)
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Total en CV: {evalSummary.totalExperienceLabel}
                   </div>
                 </div>
                 <div>
@@ -2140,31 +2329,66 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
 
               {/* Work Experience */}
               <div className="space-y-2.5 text-xs">
-                <div className="font-display font-bold text-sm text-[#0C336B] flex items-center gap-2">
-                  <Briefcase className="w-4 h-4 text-[#0F7E8E]" />
-                  Experiencia Laboral ({filledExperiences.length})
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-display font-bold text-sm text-[#0C336B] flex items-center gap-2">
+                    <Briefcase className="w-4 h-4 text-[#0F7E8E]" />
+                    Experiencia Laboral ({filledExperiences.length})
+                  </div>
+                  <span className="font-mono text-[11px] font-semibold text-[#0F7E8E]">
+                    Total CV: {evalSummary.totalExperienceLabel} · Relacionada al puesto: {evalSummary.relatedExperienceLabel}
+                  </span>
                 </div>
                 {filledExperiences.length === 0 ? (
                   <p className="text-slate-500">Sin experiencia laboral registrada en el CV.</p>
                 ) : (
                   <div className="space-y-2.5">
-                    {filledExperiences.map((exp) => (
+                    {filledExperiences.map((exp) => {
+                      const expDur = calculateExperienceDuration(
+                        exp.startDate,
+                        exp.endDate,
+                        exp.isCurrent
+                      );
+                      const analyzedMatch = evalSummary.experienceAnalysis.analyzedExperiences.find(
+                        (entry) => entry.experience.id === exp.id
+                      );
+                      const isRelated = analyzedMatch?.isRelatedToTitle ?? false;
+                      return (
                       <div
                         key={exp.id}
-                        className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1"
+                        className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1.5"
                       >
-                        <div className="flex flex-wrap justify-between gap-2">
+                        <div className="flex flex-wrap justify-between items-center gap-2">
                           <div className="font-bold text-sm text-[#0C336B]">
                             {exp.position || 'Puesto'} ·{' '}
                             <span className="text-[#0F7E8E]">{exp.company || 'Empresa'}</span>
                           </div>
-                          <span className="font-mono text-[11px] text-slate-500">
-                            {exp.startDate || 'Inicio'} —{' '}
-                            {exp.isCurrent ? 'Empleo Actual' : exp.endDate || 'Fin'}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {exp.startDate || 'Inicio'} —{' '}
+                              {exp.isCurrent ? 'Empleo Actual' : exp.endDate || 'Fin'}
+                            </span>
+                            {expDur.hasValidDates && (
+                              <span className="px-2 py-0.5 rounded border border-teal-200 bg-white font-mono text-[11px] font-bold text-[#0F7E8E]">
+                                {expDur.label}
+                              </span>
+                            )}
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                isRelated
+                                  ? 'bg-[#F0FDF4] text-[#15803D] border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {isRelated ? 'Afín al título' : 'No relacionada al título'}
+                            </span>
+                          </div>
                         </div>
-                        {exp.responsibilities && (
-                          <p className="text-slate-700 leading-relaxed">{exp.responsibilities}</p>
+                        {getExperienceFunctionsList(exp).length > 0 && (
+                          <ul className="list-disc list-inside space-y-0.5 text-slate-700 leading-relaxed">
+                            {getExperienceFunctionsList(exp).map((fn, fnIdx) => (
+                              <li key={`${exp.id}-insp-fn-${fnIdx}`}>{fn}</li>
+                            ))}
+                          </ul>
                         )}
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-0.5">
                           {exp.lastSalary && (
@@ -2179,7 +2403,8 @@ export const VacanciesPortalSection: React.FC<VacanciesPortalSectionProps> = ({
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -38,6 +38,10 @@ import {
   evaluateCandidateEligibility,
   getCandidateHighestEducation,
 } from './VacanciesPortalSection';
+import {
+  calculateExperienceDuration,
+  getExperienceFunctionsList,
+} from '../../utils/experienceDuration';
 
 interface CandidateSearchSectionProps {
   currentAccount: ProvisionedAccount;
@@ -575,24 +579,10 @@ export const CandidateSearchSection: React.FC<CandidateSearchSectionProps> = ({
         let jobEligible: boolean | null = null;
         if (comparedJob) {
           const evalRes = evaluateCandidateEligibility(cand.cv, comparedJob);
-          jobEligible = evalRes.eligible;
-          if (onlyEligibleForJob && !evalRes.eligible) return null;
+          jobEligible = evalRes.meetsThreshold;
+          if (onlyEligibleForJob && !evalRes.meetsThreshold) return null;
 
-          const eduPts = evalRes.educationMet ? 30 : 10;
-          const expPts = evalRes.experienceMet
-            ? 35
-            : Math.round(
-                (Math.min(cand.experienceYears, comparedJob.requirements.minExperienceYears) /
-                  Math.max(1, comparedJob.requirements.minExperienceYears)) *
-                  35
-              );
-          const totalReqSkills = comparedJob.requirements.requiredSkills.length;
-          const skillPts =
-            totalReqSkills === 0
-              ? 35
-              : Math.round((evalRes.matchedSkills.length / totalReqSkills) * 35);
-
-          jobMatchPct = Math.min(100, eduPts + expPts + skillPts);
+          jobMatchPct = evalRes.matchPercentage;
           relevanceScore += jobMatchPct;
         } else if (cand.globalFit) {
           relevanceScore += Math.round(cand.globalFit / 3);
@@ -1242,26 +1232,40 @@ export const CandidateSearchSection: React.FC<CandidateSearchSectionProps> = ({
                         {cand.cv.experiences
                           .filter((e) => e.company.trim() || e.position.trim())
                           .slice(0, 3)
-                          .map((exp) => (
-                            <div
-                              key={exp.id}
-                              className="p-2.5 rounded-lg border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-1"
-                            >
-                              <div>
-                                <span className="font-semibold text-[#0C336B]">
-                                  {exp.position || 'Puesto especificado'}
-                                </span>{' '}
-                                <span className="text-slate-500">en</span>{' '}
-                                <span className="font-semibold text-[#0F7E8E]">
-                                  {exp.company || 'Empresa no indicada'}
-                                </span>
+                          .map((exp) => {
+                            const expDur = calculateExperienceDuration(
+                              exp.startDate,
+                              exp.endDate,
+                              exp.isCurrent
+                            );
+                            return (
+                              <div
+                                key={exp.id}
+                                className="p-2.5 rounded-lg border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                              >
+                                <div>
+                                  <span className="font-semibold text-[#0C336B]">
+                                    {exp.position || 'Puesto especificado'}
+                                  </span>{' '}
+                                  <span className="text-slate-500">en</span>{' '}
+                                  <span className="font-semibold text-[#0F7E8E]">
+                                    {exp.company || 'Empresa no indicada'}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <span className="font-mono text-[11px] text-slate-500">
+                                    {exp.startDate || 'Inicio'} →{' '}
+                                    {exp.isCurrent ? 'Actual' : exp.endDate || 'Fin'}
+                                  </span>
+                                  {expDur.hasValidDates && (
+                                    <span className="px-2 py-0.5 rounded border border-teal-200 bg-[#F8FAFC] font-mono text-[10px] font-bold text-[#0F7E8E]">
+                                      {expDur.label}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                              <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                                {exp.startDate || 'Inicio'} →{' '}
-                                {exp.isCurrent ? 'Actual' : exp.endDate || 'Fin'}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                       </div>
                     )}
                   </div>
@@ -1415,37 +1419,55 @@ export const CandidateSearchSection: React.FC<CandidateSearchSectionProps> = ({
               <div className="space-y-3">
                 {inspectedCandidate.cv.experiences
                   .filter((e) => e.company.trim() || e.position.trim())
-                  .map((exp) => (
-                    <div
-                      key={exp.id}
-                      className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="font-bold text-sm text-[#0C336B]">
-                          {exp.position} · <span className="text-[#0F7E8E]">{exp.company}</span>
+                  .map((exp) => {
+                    const expDur = calculateExperienceDuration(
+                      exp.startDate,
+                      exp.endDate,
+                      exp.isCurrent
+                    );
+                    return (
+                      <div
+                        key={exp.id}
+                        className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-bold text-sm text-[#0C336B]">
+                            {exp.position} · <span className="text-[#0F7E8E]">{exp.company}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {exp.startDate || 'Inicio'} —{' '}
+                              {exp.isCurrent ? 'Empleo Actual' : exp.endDate || 'Fin'}
+                            </span>
+                            {expDur.hasValidDates && (
+                              <span className="px-2 py-0.5 rounded border border-teal-200 bg-white font-mono text-[11px] font-bold text-[#0F7E8E]">
+                                {expDur.label}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <span className="font-mono text-[11px] text-slate-500">
-                          {exp.startDate || 'Inicio'} —{' '}
-                          {exp.isCurrent ? 'Empleo Actual' : exp.endDate || 'Fin'}
-                        </span>
-                      </div>
-                      {exp.responsibilities && (
-                        <p className="text-slate-700 leading-relaxed">{exp.responsibilities}</p>
-                      )}
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-1">
-                        {exp.lastSalary && (
-                          <span>
-                            <strong>Último salario:</strong> {exp.lastSalary}
-                          </span>
+                        {getExperienceFunctionsList(exp).length > 0 && (
+                          <ul className="list-disc list-inside space-y-0.5 text-slate-700 leading-relaxed">
+                            {getExperienceFunctionsList(exp).map((fn, fnIdx) => (
+                              <li key={`${exp.id}-search-fn-${fnIdx}`}>{fn}</li>
+                            ))}
+                          </ul>
                         )}
-                        {!exp.isCurrent && exp.exitReason && (
-                          <span>
-                            <strong>Motivo de salida:</strong> {exp.exitReason}
-                          </span>
-                        )}
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 pt-1">
+                          {exp.lastSalary && (
+                            <span>
+                              <strong>Último salario:</strong> {exp.lastSalary}
+                            </span>
+                          )}
+                          {!exp.isCurrent && exp.exitReason && (
+                            <span>
+                              <strong>Motivo de salida:</strong> {exp.exitReason}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
               </div>
             </div>
 

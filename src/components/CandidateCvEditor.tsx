@@ -4,6 +4,7 @@ import {
   Briefcase,
   Camera,
   CheckCircle2,
+  Clock,
   Cpu,
   Eye,
   FileUp,
@@ -27,6 +28,11 @@ import {
   WorkExperienceItem,
   WorkReferenceItem,
 } from '../types/optimum';
+import {
+  calculateExperienceDuration,
+  getExperienceFunctionsList,
+  summarizeCvExperienceDurations,
+} from '../utils/experienceDuration';
 
 interface CandidateCvEditorProps {
   cvData: CandidateCvData;
@@ -145,6 +151,7 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
     message: string;
   } | null>(null);
   const [uploadedCvFileName, setUploadedCvFileName] = useState<string | null>(null);
+  const [newFunctionByExpId, setNewFunctionByExpId] = useState<Record<string, string>>({});
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const cvFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -267,17 +274,23 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
 
       const parsedExp: WorkExperienceItem[] =
         Array.isArray(parsed.experiences) && parsed.experiences.length > 0
-          ? parsed.experiences.map((exp, idx) => ({
-              id: `EXP-AI-${Date.now()}-${idx}`,
-              company: exp.company || '',
-              position: exp.position || '',
-              startDate: exp.startDate || '',
-              endDate: exp.isCurrent ? '' : exp.endDate || '',
-              isCurrent: Boolean(exp.isCurrent),
-              responsibilities: exp.responsibilities || '',
-              exitReason: exp.isCurrent ? '' : exp.exitReason || '',
-              lastSalary: exp.lastSalary || '',
-            }))
+          ? parsed.experiences.map((exp, idx) => {
+              const parsedFns = getExperienceFunctionsList({
+                responsibilities: exp.responsibilities || '',
+              });
+              return {
+                id: `EXP-AI-${Date.now()}-${idx}`,
+                company: exp.company || '',
+                position: exp.position || '',
+                startDate: exp.startDate || '',
+                endDate: exp.isCurrent ? '' : exp.endDate || '',
+                isCurrent: Boolean(exp.isCurrent),
+                responsibilities: parsedFns.join('\n'),
+                mainFunctions: parsedFns,
+                exitReason: exp.isCurrent ? '' : exp.exitReason || '',
+                lastSalary: exp.lastSalary || '',
+              };
+            })
           : draft.experiences;
 
       const parsedSkills: TechnicalSkillItem[] = Array.isArray(parsed.technicalSkills)
@@ -354,6 +367,7 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
       endDate: '',
       isCurrent: false,
       responsibilities: '',
+      mainFunctions: [],
       exitReason: '',
       lastSalary: '',
     };
@@ -376,6 +390,57 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
           return { ...exp, isCurrent: true, endDate: '', exitReason: '' };
         }
         return { ...exp, [field]: value };
+      }),
+    }));
+  };
+
+  const handleAddExperienceFunction = (expId: string) => {
+    const trimmed = (newFunctionByExpId[expId] || '').trim();
+    if (!trimmed) return;
+    setDraft((prev) => ({
+      ...prev,
+      experiences: prev.experiences.map((exp) => {
+        if (exp.id !== expId) return exp;
+        const currentList = getExperienceFunctionsList(exp);
+        const nextList = [...currentList, trimmed];
+        return {
+          ...exp,
+          mainFunctions: nextList,
+          responsibilities: nextList.join('\n'),
+        };
+      }),
+    }));
+    setNewFunctionByExpId((prev) => ({ ...prev, [expId]: '' }));
+  };
+
+  const handleUpdateExperienceFunction = (expId: string, fnIdx: number, value: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      experiences: prev.experiences.map((exp) => {
+        if (exp.id !== expId) return exp;
+        const currentList = getExperienceFunctionsList(exp);
+        const nextList = currentList.map((item, i) => (i === fnIdx ? value : item));
+        return {
+          ...exp,
+          mainFunctions: nextList,
+          responsibilities: nextList.map((f) => f.trim()).filter(Boolean).join('\n'),
+        };
+      }),
+    }));
+  };
+
+  const handleRemoveExperienceFunction = (expId: string, fnIdx: number) => {
+    setDraft((prev) => ({
+      ...prev,
+      experiences: prev.experiences.map((exp) => {
+        if (exp.id !== expId) return exp;
+        const currentList = getExperienceFunctionsList(exp);
+        const nextList = currentList.filter((_, i) => i !== fnIdx);
+        return {
+          ...exp,
+          mainFunctions: nextList,
+          responsibilities: nextList.map((f) => f.trim()).filter(Boolean).join('\n'),
+        };
       }),
     }));
   };
@@ -490,10 +555,23 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const syncedExperiences = draft.experiences.map((exp) => {
+      const pendingFn = (newFunctionByExpId[exp.id] || '').trim();
+      const baseList = getExperienceFunctionsList(exp);
+      const finalList = pendingFn ? [...baseList, pendingFn] : baseList;
+      return {
+        ...exp,
+        mainFunctions: finalList,
+        responsibilities: finalList.join('\n'),
+      };
+    });
     const updatedPayload: CandidateCvData = {
       ...draft,
+      experiences: syncedExperiences,
       updatedAt: new Date().toISOString().slice(0, 10),
     };
+    setDraft(updatedPayload);
+    setNewFunctionByExpId({});
     const result = await onSaveCv(updatedPayload);
     const notifiedEmail =
       (result && typeof result === 'object' && result.notifiedEmail) ||
@@ -546,6 +624,7 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
   };
 
   const nonEmptySkills = draft.technicalSkills.filter((s) => s.name.trim() !== '');
+  const experienceSummary = summarizeCvExperienceDurations(draft.experiences);
 
   return (
     <div className="space-y-6">
@@ -850,18 +929,44 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
               <div className="flex items-center gap-2">
                 <Briefcase className="w-4 h-4 text-[#0F7E8E]" />
-                <h4 className="font-display font-bold text-base text-[#0C336B]">
-                  2. Experiencia Laboral
-                </h4>
+                <div>
+                  <h4 className="font-display font-bold text-base text-[#0C336B]">
+                    2. Experiencia Laboral
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Cálculo automático de años y meses en tu empleo actual y anteriores
+                  </p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={addExperience}
-                className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-300 text-xs font-semibold text-[#0C336B] hover:bg-slate-100 inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Agregar Experiencia Laboral
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {experienceSummary.validEntries > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    {experienceSummary.currentMonths > 0 && (
+                      <span className="px-2.5 py-1 rounded-lg bg-[#F0FDF4] border border-emerald-200 font-semibold text-[#15803D] inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        Actual: {experienceSummary.currentLabel}
+                      </span>
+                    )}
+                    {experienceSummary.previousMonths > 0 && (
+                      <span className="px-2.5 py-1 rounded-lg bg-[#F8FAFC] border border-slate-200 font-semibold text-[#0C336B] inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-[#0F7E8E]" />
+                        Anteriores: {experienceSummary.previousLabel}
+                      </span>
+                    )}
+                    <span className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 font-mono font-bold text-[#0F7E8E]">
+                      Total: {experienceSummary.totalLabel}
+                    </span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={addExperience}
+                  className="px-3 py-1.5 rounded-lg bg-[#F8FAFC] border border-slate-300 text-xs font-semibold text-[#0C336B] hover:bg-slate-100 inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Agregar Experiencia Laboral
+                </button>
+              </div>
             </div>
 
             {draft.experiences.length === 0 ? (
@@ -870,15 +975,39 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
               </p>
             ) : (
               <div className="space-y-4">
-                {draft.experiences.map((exp, idx) => (
+                {draft.experiences.map((exp, idx) => {
+                  const expDuration = calculateExperienceDuration(
+                    exp.startDate,
+                    exp.endDate,
+                    exp.isCurrent
+                  );
+                  return (
                   <div
                     key={exp.id}
                     className="p-4 rounded-xl bg-[#F8FAFC] border border-slate-200 space-y-3 text-xs"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-[#0C336B]">
-                        Experiencia #{idx + 1}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-[#0C336B]">
+                          Experiencia #{idx + 1}
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md border font-mono text-[11px] font-semibold inline-flex items-center gap-1 ${
+                            expDuration.isInvalidRange
+                              ? 'bg-red-50 border-red-200 text-red-700'
+                              : expDuration.hasValidDates
+                                ? exp.isCurrent
+                                  ? 'bg-[#F0FDF4] border-emerald-200 text-[#15803D]'
+                                  : 'bg-white border-teal-200 text-[#0F7E8E]'
+                                : 'bg-white border-slate-200 text-slate-500'
+                          }`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          {expDuration.hasValidDates
+                            ? `${exp.isCurrent ? 'Trabajo actual' : 'Trabajo anterior'}: ${expDuration.label}`
+                            : expDuration.label}
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => removeExperience(exp.id)}
@@ -966,19 +1095,72 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div className="md:col-span-2">
-                        <label className="block font-semibold text-slate-700 mb-1">
-                          Principales Funciones
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={exp.responsibilities}
-                          onChange={(e) =>
-                            updateExperience(exp.id, 'responsibilities', e.target.value)
-                          }
-                          placeholder="Describe tus responsabilidades y logros clave en el cargo..."
-                          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                        />
+                      <div className="md:col-span-2 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="block font-semibold text-slate-700">
+                            Principales Funciones (agregar una por una)
+                          </label>
+                          <span className="text-[11px] font-mono text-slate-500">
+                            {getExperienceFunctionsList(exp).length} función(es) agregada(s)
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={newFunctionByExpId[exp.id] || ''}
+                            onChange={(e) =>
+                              setNewFunctionByExpId((prev) => ({
+                                ...prev,
+                                [exp.id]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddExperienceFunction(exp.id);
+                              }
+                            }}
+                            placeholder="Ej. Elaborar conciliaciones contables y reportes financieros"
+                            className="flex-1 px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleAddExperienceFunction(exp.id)}
+                            className="px-3.5 py-2 rounded-lg bg-[#0F7E8E] text-white font-semibold hover:bg-[#0C336B] transition-colors inline-flex items-center justify-center gap-1.5 shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Agregar Función
+                          </button>
+                        </div>
+
+                        {getExperienceFunctionsList(exp).length > 0 && (
+                          <div className="space-y-2">
+                            {getExperienceFunctionsList(exp).map((fn, fnIdx) => (
+                              <div key={`${exp.id}-fn-${fnIdx}`} className="flex items-center gap-2">
+                                <span className="w-6 h-6 rounded-md bg-white border border-slate-200 text-[11px] font-mono font-bold text-[#0C336B] flex items-center justify-center shrink-0">
+                                  {fnIdx + 1}
+                                </span>
+                                <input
+                                  type="text"
+                                  value={fn}
+                                  onChange={(e) =>
+                                    handleUpdateExperienceFunction(exp.id, fnIdx, e.target.value)
+                                  }
+                                  className="flex-1 px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveExperienceFunction(exp.id, fnIdx)}
+                                  title="Quitar función"
+                                  className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 shrink-0"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">
@@ -995,7 +1177,8 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1389,36 +1572,67 @@ export const CandidateCvEditor: React.FC<CandidateCvEditorProps> = ({
 
           {/* Experience Preview */}
           <div className="space-y-3">
-            <h4 className="font-display font-bold text-sm text-[#0C336B] uppercase tracking-wide">
-              Experiencia Laboral
-            </h4>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-display font-bold text-sm text-[#0C336B] uppercase tracking-wide">
+                Experiencia Laboral
+              </h4>
+              {experienceSummary.validEntries > 0 && (
+                <span className="text-xs font-mono font-semibold text-[#0F7E8E]">
+                  Experiencia total acumulada: {experienceSummary.totalLabel}
+                </span>
+              )}
+            </div>
             {draft.experiences.filter((e) => e.company.trim() || e.position.trim()).length === 0 ? (
               <p className="text-xs text-slate-500">Sin experiencia laboral registrada.</p>
             ) : (
               <div className="space-y-3">
                 {draft.experiences
                   .filter((e) => e.company.trim() || e.position.trim())
-                  .map((exp) => (
-                    <div key={exp.id} className="p-4 rounded-lg bg-[#F8FAFC] border border-slate-200 text-xs space-y-1.5">
-                      <div className="flex flex-wrap justify-between gap-2">
-                        <span className="font-bold text-sm text-[#0C336B]">
-                          {exp.position || 'Puesto'} · {exp.company || 'Empresa'}
-                        </span>
-                        <span className="font-mono text-[#0F7E8E] font-semibold">
-                          {exp.startDate || '—'} → {exp.isCurrent ? 'Empleo actual' : exp.endDate || '—'}
-                        </span>
-                      </div>
-                      {exp.responsibilities && (
-                        <p className="text-slate-700 leading-relaxed">{exp.responsibilities}</p>
-                      )}
-                      <div className="flex flex-wrap gap-x-5 gap-y-1 text-slate-500 pt-1">
-                        <span>Último salario: <strong className="text-slate-700">{exp.lastSalary || '—'}</strong></span>
-                        {!exp.isCurrent && exp.exitReason && (
-                          <span>Motivo de salida: <strong className="text-slate-700">{exp.exitReason}</strong></span>
+                  .map((exp) => {
+                    const expDuration = calculateExperienceDuration(
+                      exp.startDate,
+                      exp.endDate,
+                      exp.isCurrent
+                    );
+                    return (
+                      <div key={exp.id} className="p-4 rounded-lg bg-[#F8FAFC] border border-slate-200 text-xs space-y-1.5">
+                        <div className="flex flex-wrap justify-between items-center gap-2">
+                          <span className="font-bold text-sm text-[#0C336B]">
+                            {exp.position || 'Puesto'} · {exp.company || 'Empresa'}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[#0F7E8E] font-semibold">
+                              {exp.startDate || '—'} → {exp.isCurrent ? 'Empleo actual' : exp.endDate || '—'}
+                            </span>
+                            {expDuration.hasValidDates && (
+                              <span
+                                className={`px-2 py-0.5 rounded border font-mono text-[11px] font-bold ${
+                                  exp.isCurrent
+                                    ? 'bg-[#F0FDF4] text-[#15803D] border-emerald-200'
+                                    : 'bg-white text-[#0C336B] border-slate-200'
+                                }`}
+                              >
+                                {expDuration.label}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {getExperienceFunctionsList(exp).length > 0 && (
+                          <ul className="list-disc list-inside space-y-0.5 text-slate-700 leading-relaxed">
+                            {getExperienceFunctionsList(exp).map((fn, fnIdx) => (
+                              <li key={`${exp.id}-prev-fn-${fnIdx}`}>{fn}</li>
+                            ))}
+                          </ul>
                         )}
+                        <div className="flex flex-wrap gap-x-5 gap-y-1 text-slate-500 pt-1">
+                          <span>Último salario: <strong className="text-slate-700">{exp.lastSalary || '—'}</strong></span>
+                          {!exp.isCurrent && exp.exitReason && (
+                            <span>Motivo de salida: <strong className="text-slate-700">{exp.exitReason}</strong></span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
               </div>
             )}
           </div>

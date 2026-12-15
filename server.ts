@@ -351,6 +351,7 @@ async function startServer() {
       companyName,
       sentBy,
       matchPercentage,
+      minMatchPercentage,
       autoRejected,
     } = req.body as {
       candidateName?: string;
@@ -359,6 +360,7 @@ async function startServer() {
       companyName?: string;
       sentBy?: string;
       matchPercentage?: number;
+      minMatchPercentage?: number;
       autoRejected?: boolean;
     };
 
@@ -369,10 +371,14 @@ async function startServer() {
 
     const toName = (candidateName || 'Candidato/a').trim();
     const company = (companyName || 'Optimum Talent').trim();
+    const requiredThreshold =
+      typeof minMatchPercentage === 'number' && Number.isFinite(minMatchPercentage)
+        ? Math.min(100, Math.max(0, Math.round(minMatchPercentage)))
+        : 70;
     const subject = `Agradecimiento y actualización sobre tu postulación: ${jobTitle} — ${company}`;
     const thresholdNote =
       autoRejected && typeof matchPercentage === 'number'
-        ? `Tras la evaluación automática de requisitos en plataforma, tu perfil obtuvo un ${matchPercentage}% de coincidencia frente al mínimo requerido del 70% para avanzar a la siguiente etapa.\n\n`
+        ? `Tras la evaluación automática de requisitos en plataforma, tu perfil obtuvo un ${matchPercentage}% de coincidencia frente al mínimo requerido del ${requiredThreshold}% para avanzar a la siguiente etapa.\n\n`
         : '';
 
     const body =
@@ -392,7 +398,7 @@ async function startServer() {
       text: body,
     });
     console.log(
-      `[Optimum Talent Mailer] Correo programado de agradecimiento enviado a ${candidateEmail} (${jobTitle}${autoRejected ? ` · Auto-descarte ${matchPercentage}%` : ''})`
+      `[Optimum Talent Mailer] Correo programado de agradecimiento enviado a ${candidateEmail} (${jobTitle}${autoRejected ? ` · Auto-descarte ${matchPercentage}% (<${requiredThreshold}%)` : ''})`
     );
 
     res.json({
@@ -404,7 +410,7 @@ async function startServer() {
         subject,
         body,
         sentAt,
-        sentBy: sentBy || (autoRejected ? 'Evaluador Automático Optimum Talent (Regla 70%)' : 'Sistema Optimum Talent'),
+        sentBy: sentBy || (autoRejected ? `Evaluador Automático Optimum Talent (Regla ${requiredThreshold}%)` : 'Sistema Optimum Talent'),
       },
     });
   });

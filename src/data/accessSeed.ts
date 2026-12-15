@@ -387,11 +387,16 @@ export const INITIAL_JOB_POSTINGS: JobPosting[] = [
     modality: 'Híbrido',
     salaryRange: 'L 55,000 – L 70,000 / mes',
     description:
-      'Liderar el modelado de datos corporativos, tableros ejecutivos en Power BI y automatización de indicadores estratégicos regionales.',
+      'Garantizar la generación oportuna de información analítica confiable para respaldar la toma de decisiones estratégicas de la dirección ejecutiva regional.',
     requirements: {
       minEducationLevel: 'Estudios Universitarios',
       minExperienceYears: 3,
       requiredSkills: ['Power BI', 'SQL Server', 'Excel'],
+      mainFunctions: [
+        'Diseñar y mantener el modelado de datos corporativos en SQL Server y Azure.',
+        'Construir tableros ejecutivos en Power BI para gerencias regionales.',
+        'Automatizar reportes de indicadores clave de desempeño financiero y comercial.',
+      ],
       additionalNotes: 'Disponibilidad para esquema híbrido en Tegucigalpa.',
     },
     status: 'Publicada',
@@ -412,11 +417,16 @@ export const INITIAL_JOB_POSTINGS: JobPosting[] = [
     modality: 'Presencial',
     salaryRange: 'L 32,000 – L 40,000 / mes',
     description:
-      'Supervisión de presupuestos operativos, control de indicadores de distribución y conciliaciones semanales de flota.',
+      'Asegurar la rentabilidad y eficiencia de las operaciones logísticas mediante el control disciplinado del presupuesto y costos de distribución.',
     requirements: {
       minEducationLevel: 'Bachiller',
       minExperienceYears: 2,
       requiredSkills: ['Excel'],
+      mainFunctions: [
+        'Supervisar la ejecución del presupuesto operativo semanal y mensual.',
+        'Auditar conciliaciones de costos de flota y rutas de distribución.',
+        'Generar alertas tempranas ante desviaciones presupuestarias.',
+      ],
       additionalNotes: 'Deseable conocimiento en cadena de suministro.',
     },
     status: 'Publicada',
@@ -437,11 +447,16 @@ export const INITIAL_JOB_POSTINGS: JobPosting[] = [
     modality: 'Remoto',
     salaryRange: 'USD 3,500 – USD 4,400 / mes',
     description:
-      'Implementación y gobierno de módulos financieros SAP S/4HANA bajo estándares bancarios ISO 27001.',
+      'Liderar la estabilidad, evolución arquitectónica y cumplimiento normativo de seguridad de las plataformas financieras SAP del grupo bancario.',
     requirements: {
       minEducationLevel: 'Estudios Universitarios',
       minExperienceYears: 6,
       requiredSkills: ['SAP S/4HANA', 'ISO 27001'],
+      mainFunctions: [
+        'Diseñar e implementar mejoras en módulos financieros SAP S/4HANA.',
+        'Asegurar controles de ciberseguridad y auditoría bajo norma ISO 27001.',
+        'Coordinar pruebas de continuidad operativa y gestión de accesos críticos.',
+      ],
       additionalNotes: 'Certificación oficial SAP vigente.',
     },
     status: 'Publicada',
@@ -462,11 +477,16 @@ export const INITIAL_JOB_POSTINGS: JobPosting[] = [
     modality: 'Presencial',
     salaryRange: 'L 36,000 – L 44,000 / mes',
     description:
-      'Gestión de importaciones terrestres en el corredor CA-4, coordinación aduanera y control de tiempos de entrega.',
+      'Optimizar el flujo transfronterizo de mercancías en el corredor CA-4 cumpliendo regulaciones aduaneras y tiempos comprometidos con clientes.',
     requirements: {
       minEducationLevel: 'Estudios Universitarios',
       minExperienceYears: 2,
       requiredSkills: ['Logística', 'Excel'],
+      mainFunctions: [
+        'Gestionar declaraciones y permisos de importación terrestre en el corredor CA-4.',
+        'Coordinar agentes aduaneros y transportistas para reducir tiempos en frontera.',
+        'Monitorear KPIs de cumplimiento de entregas y costos portuarios.',
+      ],
       additionalNotes: 'Experiencia en aduanas centroamericanas.',
     },
     status: 'Pendiente de Aprobación',

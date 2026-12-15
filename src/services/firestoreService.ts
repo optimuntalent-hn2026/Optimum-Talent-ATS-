@@ -204,6 +204,17 @@ function sanitizeJobPayload(
         .slice(0, 25)
         .map((s) => clampStr(s, 100))
         .filter(Boolean),
+      mainFunctions:
+        Array.isArray(job.requirements?.mainFunctions) &&
+        job.requirements.mainFunctions.length > 0
+          ? job.requirements.mainFunctions
+              .slice(0, 25)
+              .map((fn) => clampStr(fn, 240))
+              .filter(Boolean)
+          : undefined,
+      minMatchPercentage: Number.isFinite(Number(job.requirements?.minMatchPercentage))
+        ? Math.min(100, Math.max(0, Math.round(Number(job.requirements?.minMatchPercentage))))
+        : 70,
       additionalNotes: clampOptStr(job.requirements?.additionalNotes, 1000),
     }),
     status: job.status,
@@ -628,7 +639,20 @@ export async function loadPlatformDataFromFirestore(params: {
     modality: d.modality as JobPosting['modality'],
     salaryRange: String(d.salaryRange),
     description: String(d.description || ''),
-    requirements: d.requirements as JobPosting['requirements'],
+    requirements: (() => {
+      const req = (d.requirements || {}) as Record<string, unknown>;
+      const rawPct = Number(req.minMatchPercentage);
+      return {
+        minEducationLevel: (req.minEducationLevel as JobPosting['requirements']['minEducationLevel']) || 'Estudios Universitarios',
+        minExperienceYears: Number.isFinite(Number(req.minExperienceYears)) ? Number(req.minExperienceYears) : 0,
+        requiredSkills: Array.isArray(req.requiredSkills) ? req.requiredSkills.map(String) : [],
+        mainFunctions: Array.isArray(req.mainFunctions)
+          ? req.mainFunctions.map(String).filter(Boolean)
+          : [],
+        minMatchPercentage: Number.isFinite(rawPct) ? Math.min(100, Math.max(0, Math.round(rawPct))) : 70,
+        additionalNotes: typeof req.additionalNotes === 'string' ? req.additionalNotes : undefined,
+      };
+    })(),
     status: d.status as JobPosting['status'],
     createdByRole: d.createdByRole as ProfileRole,
     createdByAccountId: String(d.createdByAccountId),
