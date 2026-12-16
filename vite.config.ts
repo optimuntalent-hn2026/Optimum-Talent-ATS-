@@ -7,9 +7,10 @@ import {defineConfig} from 'vite';
 export default defineConfig(() => {
   return {
     base: '/Optimum-Talent-ATS-/',
+
     plugins: [
       react(),
-  tailwindcss(),
+      tailwindcss(),
 })
       tailwindcss(),
       // Copies src/assets into dist/ so root-relative URLs like
