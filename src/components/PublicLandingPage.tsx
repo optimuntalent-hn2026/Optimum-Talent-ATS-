@@ -132,8 +132,8 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       <main className="flex-1">
         {/* Hero Section */}
         <section id="inicio" className="bg-white border-b border-slate-200">
-          <div className="max-w-[1280px] mx-auto px-4 sm:px-8 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
-            <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-8 py-12 lg:py-16">
+            <div className="max-w-4xl flex flex-col justify-center space-y-6">
               <div className="flex items-center gap-4">
                 <img
                   src="/assets/aistudio/Logo_OT_2026_render_28ef03ec.png"
@@ -171,48 +171,6 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 >
                   Ingresar con Perfil Asignado
                 </button>
-              </div>
-            </div>
-
-            <div className="lg:col-span-5 bg-[#0C336B] text-white rounded-2xl p-6 sm:p-8 flex flex-col justify-between space-y-6">
-              <div>
-                <div className="text-xs font-medium text-[#EAB021]">
-                  Impacto Comprobado en Centroamérica
-                </div>
-                <h2 className="font-display text-xl font-bold mt-1">
-                  Tres entornos separados con gobierno centralizado de accesos
-                </h2>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                {[
-                  { val: '-54.8%', label: 'Reducción Time-to-Hire (19 días)' },
-                  { val: '91.5%', label: 'Retención laboral a 12 meses' },
-                  { val: '-42%', label: 'Menor deserción en selección' },
-                  { val: '$410', label: 'Cost per Hire optimizado USD' },
-                ].map((stat) => (
-                  <div key={stat.label} className="p-3.5 rounded-xl bg-[#133D7A] border border-[#1E4F96]">
-                    <div className="font-display text-2xl font-bold text-[#EAB021] tabular-nums">
-                      {stat.val}
-                    </div>
-                    <div className="text-xs text-slate-200 mt-1 leading-snug">{stat.label}</div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="pt-4 border-t border-[#1E4F96] space-y-2.5 text-xs text-slate-200">
-                <div className="flex items-center justify-between">
-                  <span>Perfil Maestro</span>
-                  <span className="font-mono text-[#EAB021]">Gobierno Total Optimum Talent</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>Perfil General Empresas</span>
-                  <span className="font-mono text-emerald-300">ATS+ · Talent Pool · KPIs</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span>Perfil General Candidatos</span>
-                  <span className="font-mono text-sky-300">Pasaporte · Pruebas · Academia</span>
-                </div>
               </div>
             </div>
           </div>
